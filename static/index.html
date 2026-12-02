@@ -1059,6 +1059,8 @@ function recorteProducao(rows, sel) {
   const comp = [...m26].filter(m => m25.has(m)).sort((a, b) => a - b);
   return {r26: doPer.filter(r => r.ano === ANO), comp, c26: doPer.filter(r => r.ano === ANO && comp.includes(r.mes)), c25: doPer.filter(r => r.ano === ANO - 1 && comp.includes(r.mes))};
 }
+/* produtos financeiros = consórcio e financiamento (o resto da produção é seguro) */
+const ehFinanceiro = ramo => ["CONSORCIO", "FINANCIAMENTO"].includes(String(ramo || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toUpperCase().trim());
 const somaV = l => l.reduce((a, r) => a + r.valor, 0), somaQ = l => l.reduce((a, r) => a + r.qtd, 0);
 const faixaMeses = ms => ms.length ? (ms.length === 1 ? MES_CURTO[ms[0] - 1] : `${MES_CURTO[ms[0] - 1]}–${MES_CURTO[ms[ms.length - 1] - 1]}`) : "";
 
@@ -1069,8 +1071,17 @@ function abaProducao() {
   const meses26 = [...new Set(todas.filter(r => r.ano === ANO).map(r => r.mes))].sort((a, b) => b - a);
   const sel = MES.producao || "";
   const {r26, comp, c26, c25} = recorteProducao(todas, sel);
-  const v26 = somaV(r26), q26 = somaQ(r26), cv26 = somaV(c26), cv25 = somaV(c25);
+  const v26 = somaV(r26), q26 = somaQ(r26);
   const per = sel ? rotuloPeriodo(sel) : `${ANO} (${faixaMeses([...meses26].reverse())})`;
+  // seguros x produtos financeiros (consórcio e financiamento): cada card soma o seu grupo e compara no mesmo período
+  const seg = l => l.filter(r => !ehFinanceiro(r.ramo)), fin = l => l.filter(r => ehFinanceiro(r.ramo));
+  const cv26 = somaV(seg(c26)), cv25 = somaV(seg(c25));
+  const cardGrupo = (rot, l26, l25c, l26c, hero) => {
+    const v = somaV(l26), q = somaQ(l26), a = somaV(l25c), b = somaV(l26c);
+    const compTxt = comp.length ? `<div style="margin-top:4px">${indicador(a, b)} <span>${brl0(b)} vs ${brl0(a)} em ${ANO - 1} (${faixaMeses(comp)})</span></div>`
+                                : `<div style="margin-top:4px">sem base ${ANO - 1} no período</div>`;
+    return kpi(rot, brl0(v), `${int(q)} negócios${compTxt}`, hero);
+  };
   const agrupa = (campo, l26, l25) => {
     const acc = {};
     l26.forEach(r => { const a = acc[r[campo]] ||= {nome: r[campo], v25: 0, q25: 0, v26: 0, q26: 0}; a.v26 += r.valor; a.q26 += r.qtd; });
@@ -1093,9 +1104,10 @@ function abaProducao() {
   document.getElementById("aba").innerHTML = `<section>
     ${titulo(T, `Análise de Produção (todos os ramos, sem as exclusões da campanha) · ${notaComp}`,
              filtroMes(meses26.map(m => [String(m), MESES_LONGOS[m - 1] + "/" + ANO]), "Ano todo", opcoesTrim(meses26)))}
-    <div class="grid g5">
-      ${kpi(`Produção ${per}`, brl0(v26), `${int(q26)} negócios`, true)}
-      ${kpi("Crescimento", comp.length ? `<span class="${cv26 >= cv25 ? "up" : "down"}">${cv25 ? pct((cv26 - cv25) / Math.abs(cv25)) : "—"}</span>` : "—",
+    <div class="grid g3">
+      ${cardGrupo(`Produção Seguros ${per}`, seg(r26), seg(c25), seg(c26), true)}
+      ${cardGrupo(`Produção Produtos Financeiros ${per}`, fin(r26), fin(c25), fin(c26), true)}
+      ${kpi("Crescimento seguros", comp.length ? `<span class="${cv26 >= cv25 ? "up" : "down"}">${cv25 ? pct((cv26 - cv25) / Math.abs(cv25)) : "—"}</span>` : "—",
             comp.length ? `${brl0(cv26)} vs ${brl0(cv25)} em ${ANO - 1} (${faixaMeses(comp)})` : `sem base ${ANO - 1} no período`)}
       ${kpi("Prêmio médio por negócio", q26 ? brl0(v26 / q26) : "—", `${ANO}`)}
       ${kpi("Principal ramo", ramos26[0] ? `<span style="font-size:19px">${esc(ramos26[0].nome)}</span>` : "—", ramos26[0] ? `${brl0(ramos26[0].v26)} · ${pct(v26 ? ramos26[0].v26 / v26 : null)} da produção` : "")}

@@ -78,6 +78,7 @@ th{text-align:left;font-weight:600;color:var(--ink-2);border-bottom:2px solid va
 td{border-bottom:1px solid var(--line);padding:7px 6px}
 td.n,th.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 tr.total td{font-weight:600;background:#fafafa;position:sticky;bottom:0;box-shadow:0 -1px 0 var(--line)}
+tr.subtot td{font-weight:600;background:#f6f3ea;position:sticky;bottom:0;box-shadow:0 -1px 0 var(--line)}
 .tbl-wrap{overflow-x:auto;max-height:420px;overflow-y:auto}
 .tbl-wrap thead th{position:sticky;top:0;background:#fff}
 .pill{display:inline-block;border-radius:999px;padding:1px 9px;font-size:12px;font-weight:600}
@@ -1093,15 +1094,25 @@ function abaProducao() {
     l25.forEach(r => { const a = acc[r[campo]] ||= {nome: r[campo], v25: 0, q25: 0, v26: 0, q26: 0}; a.v25 += r.valor; a.q25 += r.qtd; });
     return Object.values(acc).sort((a, b) => b.v26 - a.v26 || b.v25 - a.v25);
   };
-  // tabelas comparam o mesmo período nos dois anos; sem base 2025 no período, mostram só 2026
+  // tabelas (decisão de 03/12/2026): "2026 total" = todo o período escolhido (bate com os cards);
+  // as colunas de comparação usam só o período comparável (meses fechados com base no ano anterior).
+  // No fim, subtotais Seguros e Produtos Financeiros (= os dois cards) e o total geral.
   const tabela = (campo, rot) => {
-    const temComp = comp.length > 0, lin = temComp ? agrupa(campo, c26, c25) : agrupa(campo, r26, []);
-    const t = lin.reduce((a, r) => ({v25: a.v25 + r.v25, v26: a.v26 + r.v26}), {v25: 0, v26: 0});
-    return `<div class="tbl-wrap" style="max-height:400px"><table><thead><tr><th>${rot}</th><th class="n">${ANO - 1}</th><th class="n">${ANO}</th><th class="n">Crescimento</th></tr></thead><tbody>
-      ${lin.map(r => `<tr><td>${esc(r.nome)}</td><td class="n">${temComp ? brl0(r.v25) : "—"}</td>
-        <td class="n">${brl0(r.v26)}</td>
-        <td class="n">${temComp ? indicador(r.v25, r.v26) + `${r.v25 ? `<div class="qtd">${r.v26 - r.v25 >= 0 ? "+" : ""}${brl0(r.v26 - r.v25)}</div>` : ""}` : `<span class="qtd">sem base ${ANO - 1}</span>`}</td></tr>`).join("")}
-      <tr class="total"><td>Total</td><td class="n">${temComp ? brl0(t.v25) : "—"}</td><td class="n">${brl0(t.v26)}</td><td class="n">${temComp ? indicador(t.v25, t.v26) : ""}</td></tr>
+    const temComp = comp.length > 0, fx = faixaMeses(comp);
+    const tot = agrupa(campo, r26, []), cmp = temComp ? agrupa(campo, c26, c25) : [];
+    const lin = tot.map(r => { const c = cmp.find(x => x.nome === r.nome) || {v25: 0, v26: 0}; return {nome: r.nome, tot: r.v26, v25: c.v25, v26: c.v26}; });
+    cmp.filter(c => !tot.some(r => r.nome === c.nome)).forEach(c => lin.push({nome: c.nome, tot: 0, v25: c.v25, v26: c.v26}));
+    const cel = (r, cls, rotulo) => `<tr${cls}><td>${rotulo}</td><td class="n">${brl0(r.tot)}</td>
+        ${temComp ? `<td class="n">${brl0(r.v25)}</td><td class="n">${brl0(r.v26)}</td>
+        <td class="n">${indicador(r.v25, r.v26)}${r.v25 && !cls ? `<div class="qtd">${r.v26 - r.v25 >= 0 ? "+" : ""}${brl0(r.v26 - r.v25)}</div>` : ""}</td>` : `<td class="n"><span class="qtd">${semComp(aberto)}</span></td>`}</tr>`;
+    const grupo = f => ({tot: somaV(f(r26)), v25: somaV(f(c25)), v26: somaV(f(c26))});
+    const sub = ` class="subtot"`;
+    return `<div class="tbl-wrap" style="max-height:560px"><table><thead><tr><th>${rot}</th><th class="n">${ANO} total</th>
+      ${temComp ? `<th class="n">${ANO - 1} (${fx})</th><th class="n">${ANO} (${fx})</th><th class="n">Crescimento</th>` : `<th class="n">Crescimento</th>`}</tr></thead><tbody>
+      ${lin.map(r => cel(r, "", esc(r.nome))).join("")}
+      ${cel(grupo(seg), sub, "Seguros")}
+      ${cel(grupo(fin), sub, "Produtos Financeiros")}
+      ${cel(grupo(l => l), ' class="total"', "Total")}
       </tbody></table></div>`;
   };
   const notaComp = comp.length ? `Crescimento comparado no mesmo período dos dois anos (${faixaMeses(comp)})${aberto ? `; ${MES_CURTO[aberto - 1]}/${ANO} está em andamento e entra só no total` : ""}.` : aberto ? `${MESES_LONGOS[aberto - 1]}/${ANO} está em andamento: o crescimento aparece depois do fechamento do mês.` : `Não há produção de ${ANO - 1} registrada para este período: o crescimento aparece nos meses com base (jul em diante).`;
@@ -1124,15 +1135,18 @@ function abaProducao() {
       <div class="card"><h4>Produção por mês <small>— ${ANO - 1} x ${ANO}</small></h4><div id="ch-prod"></div></div>
       <div class="card"><h4>Participação por ramo <small>— ${ANO}${sel ? " · " + rotuloPeriodo(sel) : ""}</small></h4>${pizza(ramos26.map(r => ({nome: r.nome, v: r.v26})), String(ANO))}</div>
     </div>
-    <div class="grid g2" style="margin-top:14px">
-      <div class="card"><h4>Por ramo <small>— crescimento</small></h4>${tabela("ramo", "Ramo")}</div>
-      <div class="card"><h4>Por seguradora <small>— crescimento</small></h4>${tabela("seguradora", "Seguradora")}</div>
-    </div>
+    <div class="card" style="margin-top:14px"><h4>Por ramo <small>— ${ANO} total e crescimento${comp.length ? " (" + faixaMeses(comp) + ")" : ""}</small></h4>${tabela("ramo", "Ramo")}</div>
+    <div class="card" style="margin-top:14px"><h4>Por seguradora <small>— ${ANO} total e crescimento${comp.length ? " (" + faixaMeses(comp) + ")" : ""}</small></h4>${tabela("seguradora", "Seguradora")}</div>
     <div class="card" style="margin-top:14px"><h4>Quantidade de negócios <small>— ${ANO - 1} x ${ANO}${comp.length ? " · " + faixaMeses(comp) : ""}</small></h4>${comp.length
       ? quadroNegocios(agrupa("ramo", c26, c25).map(r => ({nome: r.nome, q25: r.q25, q26: r.q26})), `Comparado no mesmo período dos dois anos (${faixaMeses(comp)}).`)
       : `<div class="vazio">Não há negócios de ${ANO - 1} registrados neste período para comparar.</div>`}</div>
   </section>`;
   ligarFiltro();
+  // subtotais Seguros / Produtos Financeiros presos no rodapé da tabela, logo acima do Total
+  document.querySelectorAll("#aba table").forEach(tb => {
+    let base = 0;
+    [...tb.querySelectorAll("tr.total, tr.subtot")].reverse().forEach(tr => { tr.querySelectorAll("td").forEach(td => td.style.bottom = base + "px"); base += tr.offsetHeight; });
+  });
 
   const ms = [...new Set(todas.map(r => r.mes))].sort((a, b) => a - b);
   const porMes = (ano, m) => somaV(todas.filter(r => r.ano === ano && r.mes === m));

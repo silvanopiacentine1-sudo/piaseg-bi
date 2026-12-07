@@ -163,6 +163,7 @@ tr.subtot td{font-weight:600;background:#f6f3ea;position:sticky;bottom:0;box-sha
         <a href="#canceladas">Canceladas</a>
         <a href="#comissoes">Comissões</a>
         <a href="#sinistros">Sinistros</a>
+        <a href="#sss" id="link-sss" class="hidden" title="Same Store Sales — só o gestor vê">SSS</a>
       </nav>
     </div>
   </header>
@@ -229,6 +230,8 @@ async function iniciar() {
   const btnAc = document.getElementById("btn-acessos");
   btnAc.classList.toggle("hidden", !PERFIL.admin);
   btnAc.onclick = () => { ABA = "acessos"; history.replaceState(null, "", "#acessos"); abaAcessos(); };
+  document.getElementById("link-sss").classList.toggle("hidden", !PERFIL.admin);
+  if (!PERFIL.admin && ABA === "sss") ABA = "resumo";
   iniciarSinais();
   const lista = PERFIL.admin ? PERFIL.todos : PERFIL.franqueados;
   const sel = document.getElementById("sel-franq");
@@ -385,7 +388,7 @@ const ymCampanha = nome => ymDe(MESES_LONGOS.indexOf(nome) + 1);
 const nomeMes = ym => MESES_LONGOS[+ym.split("-")[1] - 1] + "/" + ym.split("-")[0];
 const COR_CANCELADAS = "#c1121f";  // vermelho sangue
 const ABAS = ["resumo", "campanha", "producao", "conversao", "naorenovadas", "canceladas", "comissoes", "sinistros"];
-let ABA = ABAS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "resumo";  // "acessos" só pelo botão do gestor
+let ABA = [...ABAS, "sss"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "resumo";  // "sss" só para o gestor  // "acessos" só pelo botão do gestor
 let MES = {};  // filtro de mês escolhido em cada aba ("" = período todo)
 
 function render() {
@@ -408,6 +411,7 @@ function renderAba() {
   document.querySelectorAll("nav.abas a").forEach(l => l.classList.toggle("ativo", l.getAttribute("href") === "#" + ABA));
   // todos os temas são atualizados diariamente às 10h (desde 14/10/2026)
   if (ABA === "acessos") return abaAcessos();
+  if (ABA === "sss") return abaSSS();
   const temCampanha = (D.meses_campanha || []).length > 0;   // painel privado (Clessio) não tem campanha
   const linkCamp = document.querySelector('nav.abas a[href="#campanha"]');
   if (linkCamp) linkCamp.classList.toggle("hidden", !temCampanha);
@@ -1351,6 +1355,94 @@ function anexarResumoTodos() {
   document.querySelectorAll("#tb-geral th").forEach(th => { th.style.cursor = "pointer"; th.onclick = () => {
     const k = th.dataset.k; asc = ord === k ? !asc : (k === "f" || k === "pos"); ord = k; desenhar(); }; });
   desenhar();
+}
+
+/* ---------------------------------------------------------------- SSS — Same Store Sales (só gestor, 07/12/2026)
+   Crescimento da produção (toda: seguros + consórcio + financiamento) só das unidades que já estavam na rede
+   há pelo menos 1 ano no fim do período comparado. Fora: quem entrou no ano vigente, quem tem menos de 1 ano,
+   quem saiu da rede (fim da operação / status inativo / não está no cadastro do Piaseg Franqueados).
+   Compara só meses fechados que têm produção nos dois anos (mesma regra da Produção geral). */
+
+let SSS_DADOS = null;
+const dataCad = s => { const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(String(s || "").trim()); return m ? new Date(+m[3], +m[2] - 1, +m[1]) : null; };
+const fmtData = d => d ? d.toLocaleDateString("pt-BR") : "—";
+
+async function abaSSS() {
+  const el = document.getElementById("conteudo");
+  if (!SSS_DADOS) {
+    el.innerHTML = `<div class="vazio">Carregando SSS…</div>`;
+    try { SSS_DADOS = await api("/api/admin/sss"); }
+    catch (e) { el.innerHTML = `<div class="vazio">${esc(e.message)}</div>`; return; }
+  }
+  const U = SSS_DADOS.unidades;
+  const meses = ano => new Set(U.flatMap(u => u.producao.filter(r => r.ano === ano).map(r => r.mes)));
+  const m26 = meses(ANO), m25 = meses(ANO - 1);
+  const compTodos = [...m26].filter(m => m25.has(m) && m !== MES_ABERTO).sort((a, b) => a - b);
+  const sel = MES.sss || "";
+  const comp = compTodos.filter(m => noPeriodo(sel, m, ANO));
+  const T = "SSS — Same Store Sales (mesmas unidades)";
+  const filtro = filtroMes([...compTodos].reverse().map(m => [String(m), MESES_LONGOS[m - 1] + "/" + ANO]), "Ano todo", opcoesTrim(compTodos));
+  const topo = `<div class="unidade"><h2>Rede Piaseg</h2><span class="pill" style="background:var(--gold);color:var(--navy)">visão do gestor</span>
+    <span class="atual">Cadastro (início/fim da operação): Piaseg Franqueados, lido em ${esc(SSS_DADOS.cadastro_obtido ? new Date(SSS_DADOS.cadastro_obtido.slice(0, 16)).toLocaleString("pt-BR", {dateStyle: "short", timeStyle: "short"}) + (SSS_DADOS.cadastro_obtido.includes("cópia") ? " (cópia salva)" : "") : "—")}</span></div>`;
+  if (!SSS_DADOS.cadastro_ok) { el.innerHTML = topo + `<section>${titulo(T)}<div class="card vazio">Não foi possível ler o cadastro do Piaseg Franqueados. Tente de novo em alguns minutos.</div></section>`; return; }
+  if (!comp.length) {
+    el.innerHTML = topo + `<section>${titulo(T, "", filtro)}<div class="card vazio">${sel && MES_ABERTO && noPeriodo(sel, MES_ABERTO, ANO) ? `${MESES_LONGOS[MES_ABERTO - 1]}/${ANO} está em andamento: o SSS deste período aparece depois do fechamento do mês.` : `Não há meses com produção nos dois anos neste período.`}</div></section><div class="footer">BI Piaseg</div>`;
+    ligarFiltro(); return;
+  }
+  const fx = faixaMeses(comp);
+  const ref = new Date(ANO, comp[comp.length - 1], 0);              // último dia do último mês comparado
+  const limite = new Date(ref); limite.setFullYear(ref.getFullYear() - 1);
+  const hoje = new Date();
+  const soma = (u, ano) => u.producao.filter(r => r.ano === ano && comp.includes(r.mes)).reduce((a, r) => a + r.valor, 0);
+  const lin = U.map(u => {
+    const ini = dataCad(u.inicio), fim = dataCad(u.fim);
+    let motivo = "";
+    if (!u.cadastro) motivo = "Não está no cadastro de franqueados (saiu da rede)";
+    else if ((fim && fim <= hoje) || (u.status && String(u.status).toLowerCase() !== "ativo")) motivo = `Saiu da rede${fim ? " (fim da operação " + fmtData(fim) + ")" : " (status " + esc(u.status) + ")"}`;
+    else if (!ini) motivo = "Sem data de início da operação no cadastro";
+    else if (ini.getFullYear() >= ANO) motivo = `Entrou em ${ANO}`;
+    else if (ini > limite) motivo = `Menos de 1 ano de rede em ${MES_CURTO[ref.getMonth()]}/${ANO}`;
+    return {nome: u.nome, ini, motivo, v25: soma(u, ANO - 1), v26: soma(u, ANO)};
+  });
+  const dentro = lin.filter(x => !x.motivo).sort((a, b) => (b.v26 - b.v25) - (a.v26 - a.v25));
+  const fora = lin.filter(x => x.motivo && (x.v25 || x.v26)).sort((a, b) => b.v26 - a.v26);
+  const s25 = dentro.reduce((a, x) => a + x.v25, 0), s26 = dentro.reduce((a, x) => a + x.v26, 0);
+  const r25 = lin.reduce((a, x) => a + x.v25, 0), r26 = lin.reduce((a, x) => a + x.v26, 0);
+  const novas = lin.filter(x => /Entrou|Menos de 1 ano/.test(x.motivo)), vNovas = novas.reduce((a, x) => a + x.v26, 0);
+  const cresce = dentro.filter(x => x.v26 > x.v25).length;
+  const pctTxt = (a, b) => a ? `<span class="${b >= a ? "up" : "down"}">${pct((b - a) / Math.abs(a))}</span>` : "—";
+
+  el.innerHTML = topo + `<section>
+    ${titulo(T, `Crescimento só das unidades com pelo menos 1 ano de rede em ${fmtData(ref)} (início da operação até ${fmtData(limite)}), sem as que entraram em ${ANO} e sem as que saíram da rede. Toda a produção (seguros + consórcio + financiamento). Compara ${fx} de ${ANO - 1} x ${ANO} (meses fechados com produção nos dois anos).`, filtro)}
+    <div class="grid g5">
+      ${kpi(`SSS ${fx}`, pctTxt(s25, s26), `${brl0(s26)} vs ${brl0(s25)} em ${ANO - 1}`, true)}
+      ${kpi("Crescimento da rede inteira", pctTxt(r25, r26), `${brl0(r26)} vs ${brl0(r25)} · com todas as unidades`)}
+      ${kpi("Unidades no SSS", `${int(dentro.length)} de ${int(lin.length)}`, `${int(cresce)} cresceram · ${int(dentro.length - cresce)} caíram ou ficaram iguais`)}
+      ${kpi("Produção das unidades novas", brl0(vNovas), `${int(novas.length)} unidades com menos de 1 ano (${fx}/${ANO}), fora do SSS`)}
+    </div>
+    <div class="grid g2" style="margin-top:14px">
+      <div class="card"><h4>Produção das mesmas unidades por mês <small>— ${ANO - 1} x ${ANO}</small></h4><div id="ch-sss"></div></div>
+      <div class="card"><h4>Maiores quedas <small>— ${fx}</small></h4><div class="tbl-wrap"><table><thead><tr><th>Unidade</th><th class="n">Diferença</th><th class="n">Crescimento</th></tr></thead><tbody>
+        ${dentro.filter(x => x.v26 < x.v25).slice(-6).reverse().map(x => `<tr><td>${esc(x.nome)}</td><td class="n">${brl0(x.v26 - x.v25)}</td><td class="n">${indicador(x.v25, x.v26)}</td></tr>`).join("") || `<tr><td colspan="3" class="vazio">Nenhuma unidade caiu.</td></tr>`}
+      </tbody></table></div></div>
+    </div>
+    <div class="card" style="margin-top:14px"><h4>Unidades no SSS <small>— ${fx} · ordenadas pela diferença</small></h4>
+      <div class="tbl-wrap" style="max-height:560px"><table><thead><tr><th>Unidade</th><th class="n">Início da operação</th><th class="n">${ANO - 1} (${fx})</th><th class="n">${ANO} (${fx})</th><th class="n">Diferença</th><th class="n">Crescimento</th></tr></thead><tbody>
+      ${dentro.map(x => `<tr><td>${esc(x.nome)}</td><td class="n">${fmtData(x.ini)}</td><td class="n">${brl0(x.v25)}</td><td class="n">${brl0(x.v26)}</td>
+        <td class="n">${x.v26 - x.v25 >= 0 ? "+" : ""}${brl0(x.v26 - x.v25)}</td><td class="n">${indicador(x.v25, x.v26)}</td></tr>`).join("")}
+      <tr class="total"><td>SSS — total</td><td></td><td class="n">${brl0(s25)}</td><td class="n">${brl0(s26)}</td><td class="n">${s26 - s25 >= 0 ? "+" : ""}${brl0(s26 - s25)}</td><td class="n">${indicador(s25, s26)}</td></tr>
+      </tbody></table></div></div>
+    <div class="card" style="margin-top:14px"><h4>Fora do SSS <small>— ${int(fora.length)} unidades com produção no período</small></h4>
+      <div class="tbl-wrap" style="max-height:420px"><table><thead><tr><th>Unidade</th><th class="n">Início da operação</th><th>Motivo</th><th class="n">${ANO - 1} (${fx})</th><th class="n">${ANO} (${fx})</th></tr></thead><tbody>
+      ${fora.map(x => `<tr><td>${esc(x.nome)}</td><td class="n">${fmtData(x.ini)}</td><td>${x.motivo}</td><td class="n">${brl0(x.v25)}</td><td class="n">${brl0(x.v26)}</td></tr>`).join("") || `<tr><td colspan="5" class="vazio">Nenhuma.</td></tr>`}
+      </tbody></table></div></div>
+  </section><div class="footer">BI Piaseg</div>`;
+  ligarFiltro();
+  const mesAno = (ano, m) => dentro.reduce((a, x) => a + U.find(u => u.nome === x.nome).producao.filter(r => r.ano === ano && r.mes === m).reduce((b, r) => b + r.valor, 0), 0);
+  barras(document.getElementById("ch-sss"), comp.map(m => MES_CURTO[m - 1]), [
+    {nome: String(ANO - 1), cor: "var(--verde-claro)", valores: comp.map(m => mesAno(ANO - 1, m))},
+    {nome: String(ANO), cor: "#072a3c", valores: comp.map(m => mesAno(ANO, m))},
+  ], {fmt: brl0, fmtEixo: eixo, tipExtra: i => { const a = mesAno(ANO - 1, comp[i]), b = mesAno(ANO, comp[i]); return a ? `SSS: ${pct((b - a) / Math.abs(a))}` : ""; }});
 }
 
 /* ---------------------------------------------------------------- registro de acessos (só gestor) */

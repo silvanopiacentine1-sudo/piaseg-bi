@@ -312,6 +312,78 @@ def acessos(dias: int = 90, authorization: str = Header(default="")):
     return {"visitas": visitas, "unidades": sorted(carregar_vinculos()["vinculos"]), "dias": dias}
 
 
+# ------------------------------------------------------------------ gestor: SSS (Same Store Sales, 07/12/2026)
+# Datas de Início/Fim da Operação vêm do cadastro do sistema Piaseg Franqueados (API pública interna).
+# Se o cadastro não responder, usa a última cópia salva em DATA_DIR.
+
+CADASTRO_URL = os.environ.get("CADASTRO_URL", "https://piaseg-franqueados-backend.onrender.com/franqueados")
+ARQ_CADASTRO = os.path.join(atualizador.DATA_DIR, "cadastro_franqueados.json")
+# nome da unidade no BI -> nome fantasia no cadastro (quando os nomes não batem sozinhos)
+ALIAS_CADASTRO = {
+    "PASQUALATO": "RAFAEL BON RIBEIRO", "JOAO A P BOEIRA": "JOAO ANTONIO BOEIRA", "LJKL NEGOCIOS": "LUCAS MUN WUON JIKAL",
+    "MARVSEGUROS": "MARLI CANDIDA DE OLIVEIRA", "VGS PROTECAO": "VGS MONITORAMENTO ONLINE LTDA",
+    "CAMBARA SEGUROS": "CAMBARA ADMINISTRADORA DE SEGUROS LTDA", "JIMMY CRISTIAN ALEGRE": "CONECTA",
+    "INFINITY SEG": "JULIANO ROCHA BRAGA", "VALE REPRESENTACOES": "DIOGO FELIPE BONFIM",
+    "MANO MOTORS": "SCHEILA CRISTINA MARCOS REINIS", "ARRUDA & OURIQUES": "BRUNO HENRIQUE NOIA ARRUDA",
+    "TERRA": "TERRA ASSESSORIA IMOBILIARIA LTDA", "AGUILERA": "THIAGO DE MORAES AGUILERA",
+    "FRUTUOSO": "CYNTHIA FRUTUOSO CERQUEIRA RODRIGUES",
+}
+_cad = {"em": 0, "lista": None, "obtido": None}
+
+
+def _tokens(s):
+    import re, unicodedata
+    s = unicodedata.normalize("NFD", str(s or "")).encode("ascii", "ignore").decode().upper()
+    return re.sub(r"[^A-Z0-9& ]", " ", s).split()
+
+
+def _cadastro():
+    if _cad["lista"] is None or time.time() - _cad["em"] > 3600:
+        try:
+            with urllib.request.urlopen(CADASTRO_URL, timeout=60) as r:
+                lista = json.load(r)
+            if isinstance(lista, list) and lista:
+                _cad.update(lista=lista, em=time.time(), obtido=atualizador.agora().isoformat(timespec="minutes"))
+                with open(ARQ_CADASTRO, "w", encoding="utf-8") as fh:
+                    json.dump({"obtido": _cad["obtido"], "lista": lista}, fh, ensure_ascii=False)
+        except Exception:
+            if _cad["lista"] is None and os.path.exists(ARQ_CADASTRO):
+                with open(ARQ_CADASTRO, encoding="utf-8") as fh:
+                    salvo = json.load(fh)
+                _cad.update(lista=salvo["lista"], obtido=salvo["obtido"] + " (cópia salva)", em=time.time() - 3000)
+    return _cad["lista"] or [], _cad["obtido"]
+
+
+def _casar(nome, cad):
+    alvo = " ".join(_tokens(ALIAS_CADASTRO.get(nome, "")))
+    if alvo:
+        for c in cad:
+            if alvo in " ".join(_tokens(c.get("nome_fantasia"))):
+                return c
+    t = [x for x in _tokens(nome) if len(x) >= 3]
+    hits = [c for c in cad if t and all(x in _tokens(c.get("nome_fantasia")) + _tokens(c.get("razao_social")) for x in t)]
+    return hits[0] if len(hits) == 1 else None
+
+
+@app.get("/api/admin/sss")
+def sss(authorization: str = Header(default="")):
+    if not sessao(authorization)["admin"]:
+        raise HTTPException(403, "Exclusivo do gestor.")
+    cad, obtido = _cadastro()
+    unidades = []
+    for nome, f in sorted(dados()["franqueados"].items()):
+        mensal = defaultdict(lambda: [0.0, 0])
+        for r in f.get("producao") or []:
+            m = mensal[(r["ano"], r["mes"])]
+            m[0] += r["valor"]; m[1] += r["qtd"]
+        c = _casar(nome, cad)
+        unidades.append({"nome": nome, "cadastro": c.get("nome_fantasia", "").strip() if c else None,
+                         "inicio": c.get("inicio_operacao") if c else None, "fim": c.get("fim_operacao") if c else None,
+                         "status": c.get("status") if c else None,
+                         "producao": [{"ano": a, "mes": m, "valor": round(v[0], 2), "qtd": v[1]} for (a, m), v in sorted(mensal.items())]})
+    return {"unidades": unidades, "cadastro_obtido": obtido, "cadastro_ok": bool(cad)}
+
+
 @app.get("/saude")
 def saude():
     return {"ok": True, "dados": os.path.exists(atualizador.ARQ_DADOS)}

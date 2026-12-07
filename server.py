@@ -38,7 +38,7 @@ SESSAO_HORAS = 12
 TODOS = "__TODOS__"
 TREINAMENTO = "__TREINAMENTO__"  # unidade fictícia p/ ensinar; só o gestor abre (2026-10-15), nunca somada às reais
 # media_rede_repasses NÃO vai para o franqueado (pedido de 2026-10-14: ele compara só com a própria média)
-COMUM = ("gerado_em", "atualizado", "fontes", "meta_minima_campanha", "meses_campanha", "trimestres_campanha",
+COMUM = ("gerado_em", "atualizado", "fontes", "meta_minima_campanha", "meses_campanha", "trimestres_campanha", "campanha_anos",
          "posicao_repasses")
 
 app = FastAPI(title="BI Piaseg", docs_url=None, redoc_url=None, openapi_url=None)

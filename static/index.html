@@ -147,6 +147,7 @@ tr.subtot td{font-weight:600;background:#f6f3ea;position:sticky;bottom:0;box-sha
           <div class="sub">Business Intelligence do Franqueado</div>
         </div>
         <div class="dir">
+          <select id="sel-ano" aria-label="Ano" class="hidden" title="Ano: o painel compara o ano escolhido com o anterior"></select>
           <select id="sel-franq" aria-label="Unidade"></select>
           <button class="sair hidden" id="btn-acessos" title="Registro de acessos dos franqueados">Acessos</button>
           <button class="sair hidden" id="btn-atualizar" title="Status e atualização manual dos dados">⟳ Atualizar dados</button>
@@ -263,11 +264,59 @@ async function atualizarManual() {
   catch (e) { alert(e.message); }
 }
 
+let BRUTO = null;   // resposta do servidor (todos os anos); D = visão do ano escolhido
 async function carregar(f) {
   const el = document.getElementById("conteudo");
   el.innerHTML = `<div class="vazio">Carregando…</div>`;
-  try { D = await api("/api/painel?franqueado=" + encodeURIComponent(f)); if (D.todos) D = agregar(D); render(); }
+  try { BRUTO = await api("/api/painel?franqueado=" + encodeURIComponent(f)); montarAno(); render(); }
   catch (err) { el.innerHTML = `<div class="vazio">${esc(err.message)}</div>`; }
+}
+
+/* anos com dados realizados (produção, comissões, conversão, campanha, sinistros) a partir de 2026 */
+function anosDisponiveis(R) {
+  const us = R.membros ? Object.values(R.membros) : [R], anos = new Set();
+  us.forEach(F => {
+    (F.producao || []).forEach(r => anos.add(r.ano));
+    (F.comissoes || []).forEach(r => r.mes && anos.add(r.ano));
+    (F.sinistros || []).forEach(r => anos.add(r.ano));
+    (F.conversao || []).forEach(m => anos.add(m.ano ?? ANO_INICIAL));
+    Object.keys(F.campanhas || {}).forEach(a => anos.add(+a));
+  });
+  const hoje = new Date().getFullYear();
+  const l = [...anos].filter(a => a >= ANO_INICIAL && a <= hoje).sort((a, b) => b - a);
+  return l.length ? l : [Math.max(ANO_INICIAL, Math.min(hoje, ...[...anos].filter(Boolean)))];
+}
+
+/* recorta os temas que são "do ano" (campanha, conversão, apólices, sinistros); produção e comissões
+   ficam inteiras porque as abas já comparam ANO x ANO-1 */
+function visaoDoAno(R) {
+  const campAnos = R.campanha_anos || {[ANO_INICIAL]: {meses: R.meses_campanha || [], trimestres: R.trimestres_campanha || []}};
+  const ca = campAnos[String(ANO)] || {meses: [], trimestres: []};
+  const doAno = d => d && +d.slice(0, 4) === ANO;
+  const apol = a => a ? resumoApolicesJS(a.lista.filter(x => doAno(x.data))) : a;
+  const unidade = F => ({...F,
+    campanha: (F.campanhas ? F.campanhas[String(ANO)] : (ANO === ANO_INICIAL ? F.campanha : null)) || {},
+    conversao: (F.conversao || []).filter(m => (m.ano ?? ANO_INICIAL) === ANO),
+    nao_renovadas: apol(F.nao_renovadas), canceladas: apol(F.canceladas),
+    sinistros: (F.sinistros || []).filter(r => r.ano === ANO)});
+  const V = {...R, meses_campanha: ca.meses, trimestres_campanha: ca.trimestres, campanha_formato: ca.formato || "2026",
+             rede_conversao: (R.rede_conversao || []).filter(m => (m.ano ?? ANO_INICIAL) === ANO)};
+  if (R.membros) {
+    V.membros = Object.fromEntries(Object.entries(R.membros).map(([k, F]) => [k, unidade(F)]));
+    return agregar(V);
+  }
+  return {...V, ...unidade(V)};
+}
+
+function montarAno() {
+  const anos = anosDisponiveis(BRUTO);
+  const guardado = +sessionStorage.getItem("bi_ano");
+  definirAno(anos.includes(guardado) ? guardado : anos[0]);
+  const sel = document.getElementById("sel-ano");
+  sel.innerHTML = anos.map(a => `<option value="${a}" ${a === ANO ? "selected" : ""}>${a}</option>`).join("");
+  sel.classList.toggle("hidden", anos.length < 2);
+  sel.onchange = () => { sessionStorage.setItem("bi_ano", sel.value); definirAno(+sel.value); D = visaoDoAno(BRUTO); render(); };
+  D = visaoDoAno(BRUTO);
 }
 
 /* ---------------------------------------------------------------- charts */
@@ -381,7 +430,16 @@ function linhas(box, cats, series) {
 
 /* ---------------------------------------------------------------- render */
 
-const ANO = 2026;
+/* ANO = ano exibido (seletor "Ano" do cabeçalho; padrão = o ano mais recente com dados). Tudo compara ANO x ANO-1.
+   Virada de ano (07/12/2026): o histórico fica — 2026 continua disponível no seletor quando 2027 chegar. */
+const ANO_INICIAL = 2026;   // primeiro ano do BI (2025 é só a base de comparação)
+let ANO = new Date().getFullYear();
+let MES_ABERTO = null;      // mês em andamento (só existe quando ANO é o ano de hoje)
+function definirAno(a) {
+  ANO = a;
+  const h = new Date();
+  MES_ABERTO = h.getFullYear() === ANO ? h.getMonth() + 1 : null;
+}
 const MESES_LONGOS = ["Janeiro","Fevereiro","Março","Abril","Maio","Junho","Julho","Agosto","Setembro","Outubro","Novembro","Dezembro"];
 const ymDe = n => `${ANO}-${String(n).padStart(2, "0")}`;
 const ymCampanha = nome => ymDe(MESES_LONGOS.indexOf(nome) + 1);
@@ -473,12 +531,13 @@ function crescTxt(v25, v26) {
   return Math.abs(v) < 0.0005 ? "0%" : `<span class="${v > 0 ? "up" : "down"}">${pct(v, Math.abs(v) < 0.01 ? 1 : 1)}</span>`;
 }
 function varTxt(r) {
-  if (!r.base_2025) return r.realizado_2026 ? `<span class="ind ind-up">▲</span> sem produção em 2025` : "0%";
+  if (!r.base_2025) return r.realizado_2026 ? `<span class="ind ind-up">▲</span> sem produção em ${ANO - 1}` : "0%";
   const cls = r.variacao_pct >= 0 ? "up" : "down";
-  return `<span class="${cls}">${r.variacao_pct >= 0 ? "▲" : "▼"} ${pct(Math.abs(r.variacao_pct))}</span> vs ${kbrl(r.base_2025)} em 2025`;
+  return `<span class="${cls}">${r.variacao_pct >= 0 ? "▲" : "▼"} ${pct(Math.abs(r.variacao_pct))}</span> vs ${kbrl(r.base_2025)} em ${ANO - 1}`;
 }
 const filtrarApolices = (a, sel) => sel ? a.lista.filter(x => x.data && noPeriodo(sel, +x.data.slice(5, 7), +x.data.slice(0, 4))) : a.lista;
 const somaPremio = l => l.reduce((s, x) => s + x.premio, 0);
+const negTxt = v => v == null ? "—" : int(v);   // campanha 2027: contagem de negócios pode faltar no mês
 
 /* ---------------------------------------------------------------- resumo */
 
@@ -515,7 +574,7 @@ function abaResumo() {
       D.todos ? kpi("Rede Piaseg", `${D.nomes.length}`, `franqueados no BI${camp ? ` · ${camp.participantes} na campanha ${ym ? rotCamp : ""}` : ""}`, true) :
         kpi(ym ? `Posição na campanha ${rotCamp}` : "Sua posição na campanha", camp ? camp.posicao + "º" : "—",
             camp ? `de ${camp.participantes} franqueados · ${camp.pontos} pontos` : (ym ? "Sem campanha neste período" : "Sem participação na campanha"), true)}
-      ${!(D.meses_campanha || []).length ? "" : kpi(`Produção na campanha ${ym ? "(" + rotuloPeriodo(ym) + ")" : "(2026)"}`, camp ? kbrl(camp.realizado_2026) : "—", camp ? varTxt(camp) : "")}
+      ${!(D.meses_campanha || []).length ? "" : kpi(`Produção na campanha ${ym ? "(" + rotuloPeriodo(ym) + ")" : "(" + ANO + ")"}`, camp ? kbrl(camp.realizado_2026) : "—", camp ? varTxt(camp) : "")}
       ${kpi(`Conversão ${per}`, cot ? pct(ef / cot) : "—", `${int(ef)} efetivados · ${int(cot)} cotações${D.sem_rede ? "" : `<br>Média da rede: ${rcot ? pct(ref / rcot) : "—"}`}`)}
       ${kpi(`Apólices não renovadas ${ym ? "(" + rotuloPeriodo(ym) + ")" : ""}`, int(nr.length), `${brl0(somaPremio(nr))} em prêmio líquido`)}
       ${kpi(`Apólices canceladas ${ym ? "(" + rotuloPeriodo(ym) + ")" : ""}`, int(ca.length), `${brl0(somaPremio(ca))} em prêmio líquido`)}
@@ -531,7 +590,8 @@ function abaResumo() {
 
 function abaCampanha() {
   const c = D.campanha || {}, T = "Campanha — Arrancada de Vendas";
-  if (!c.Geral) return vazio(T, "Esta unidade não aparece no ranking da campanha.");
+  if (!c.Geral) return vazio(T, (D.meses_campanha || []).length ? `Esta unidade não aparece no ranking da campanha ${ANO}.` : `A campanha ${ANO} ainda não tem resultados.`);
+  const novo = D.campanha_formato === "novo";   // 2027 em diante: pontos por seguradora, ranking pelo saldo (pontos − penalidades)
   const meses = D.meses_campanha.filter(m => c[m]);
   const sel = MES.campanha && c[MES.campanha] ? MES.campanha : "";
   const tri = ehTrim(sel), nomeSel = tri ? `${sel[1]}º trimestre` : sel;
@@ -542,35 +602,37 @@ function abaCampanha() {
     const x = c[m], ab = x.realizado_2026 < D.meta_minima_campanha;
     return `<tr><td>${m}</td><td class="n">${brl(x.base_2025)}</td><td class="n">${brl(x.realizado_2026)}${ab ? `<div class="aviso">abaixo da meta mínima</div>` : ""}</td>
       <td class="n">${crescTxt(x.base_2025, x.realizado_2026)}</td>
-      <td class="n">${int(x.negocios_2026)}</td><td class="n"><span class="pill p${Math.round(x.pontos)}">${fmtPts(x.pontos)} pts</span></td>
+      <td class="n">${negTxt(x.negocios_2026)}</td><td class="n"><span class="pill p${Math.round(x.pontos)}">${fmtPts(x.pontos)} pts</span>${x.penalidades ? `<div class="aviso">${fmtPts(x.pontos_brutos)} − ${fmtPts(x.penalidades)} de penalidade</div>` : ""}</td>
       <td class="n">${x.posicao ? `<b>${x.posicao}º</b> <span style="color:var(--muted)">de ${x.participantes}</span>` : `${x.participantes} franqueados`}</td></tr>`;
   }).join("");
   const g = tri ? c[sel] : c.Geral;
-  const total = sel && !tri ? "" : `<tr class="total"><td>${tri ? "Total do trimestre" : "Acumulado"}</td><td class="n">${brl(g.base_2025)}</td><td class="n">${brl(g.realizado_2026)}</td><td class="n">${crescTxt(g.base_2025, g.realizado_2026)}</td><td class="n">${int(g.negocios_2026)}</td><td class="n">${fmtPts(g.pontos)} pts</td><td class="n">${g.posicao ? `<b>${g.posicao}º</b> de ${g.participantes}` : `${g.participantes} franqueados`}</td></tr>`;
+  const total = sel && !tri ? "" : `<tr class="total"><td>${tri ? "Total do trimestre" : "Acumulado"}</td><td class="n">${brl(g.base_2025)}</td><td class="n">${brl(g.realizado_2026)}</td><td class="n">${crescTxt(g.base_2025, g.realizado_2026)}</td><td class="n">${negTxt(g.negocios_2026)}</td><td class="n">${fmtPts(g.pontos)} pts</td><td class="n">${g.posicao ? `<b>${g.posicao}º</b> de ${g.participantes}` : `${g.participantes} franqueados`}</td></tr>`;
 
   document.getElementById("aba").innerHTML = `<section>
-    ${titulo(T, "",
+    ${titulo(T, novo ? `Campanha ${ANO}: pontos por seguradora (série ouro vale o dobro) · o ranking é pelo saldo (pontos − penalidades)` : "",
              filtroMes(meses.map(m => [m, m + "/" + ANO]), "Acumulado da campanha",
                        (D.trimestres_campanha || []).filter(t => c[t]).reverse().map(t => [t, TRIM_ROT[+t[1]]])))}
     <div class="grid g5">
       ${D.todos ? kpi("Pontos médios por franqueado", r.pontos.toLocaleString("pt-BR"), `${r.participantes} franqueados ${sel ? (tri ? "no " : "em ") + nomeSel : "na campanha"}`, true)
                 : kpi(sel ? `Posição ${tri ? "no" : "em"} ${nomeSel}` : "Posição no ranking geral", r.posicao + "º", `de ${r.participantes} franqueados`, true)}
-      ${kpi("Realizado 2026", kbrl(r.realizado_2026), abaixo ? `<span class="down">Abaixo da meta mínima de ${brl0(D.meta_minima_campanha)}</span>` : `${int(r.negocios_2026)} negócios`)}
-      ${kpi("Base 2025 (meta de crescimento)", kbrl(r.base_2025), `${int(r.negocios_2025)} negócios em 2025`)}
-      ${kpi("Crescimento", crescTxt(r.base_2025, r.realizado_2026), r.base_2025 ? `${r.realizado_2026 - r.base_2025 >= 0 ? "+" : ""}${brl0(r.realizado_2026 - r.base_2025)}` : "sem produção em 2025")}
-      ${kpi(D.todos ? "Pontos (média por franqueado)" : "Pontos", fmtPts(r.pontos), sel ? (tri ? "pontos no trimestre" : "pontos no mês") : "pontos acumulados")}
+      ${kpi(`Realizado ${ANO}`, kbrl(r.realizado_2026), abaixo ? `<span class="down">Abaixo da meta mínima de ${brl0(D.meta_minima_campanha)}</span>` : (r.negocios_2026 == null ? "" : `${int(r.negocios_2026)} negócios`))}
+      ${kpi(`Base ${ANO - 1} (meta de crescimento)`, kbrl(r.base_2025), r.negocios_2025 == null ? "" : `${int(r.negocios_2025)} negócios em ${ANO - 1}`)}
+      ${kpi("Crescimento", crescTxt(r.base_2025, r.realizado_2026), r.base_2025 ? `${r.realizado_2026 - r.base_2025 >= 0 ? "+" : ""}${brl0(r.realizado_2026 - r.base_2025)}` : `sem produção em ${ANO - 1}`)}
+      ${kpi(D.todos ? (novo ? "Saldo (média por franqueado)" : "Pontos (média por franqueado)") : (novo ? "Saldo de pontos" : "Pontos"), fmtPts(r.pontos),
+            novo && !D.todos ? `${fmtPts(r.pontos_brutos ?? r.pontos)} pontos − ${fmtPts(r.penalidades || 0)} de penalidade${sel ? (tri ? " no trimestre" : " no mês") : " no acumulado"}`
+                             : (sel ? (tri ? "pontos no trimestre" : "pontos no mês") : "pontos acumulados"))}
     </div>
     <div class="grid g2" style="margin-top:14px">
-      <div class="card"><h4>Meta (base 2025) x Realizado 2026 <small>— por mês</small></h4><div id="ch-camp"></div></div>
-      ${D.todos ? `<div class="card"><h4>Franqueados por faixa de pontos <small>— por mês</small></h4><div id="ch-faixa"></div></div>`
+      <div class="card"><h4>Meta (base ${ANO - 1}) x Realizado ${ANO} <small>— por mês</small></h4><div id="ch-camp"></div></div>
+      ${D.todos ? `<div class="card"><h4>${novo ? "Saldo médio por franqueado" : "Franqueados por faixa de pontos"} <small>— por mês</small></h4><div id="ch-faixa"></div></div>`
                 : `<div class="card"><h4>Sua posição no ranking <small>— por mês (1º = melhor)</small></h4><div id="ch-pos"></div></div>`}
     </div>
     <div class="card" style="margin-top:14px"><div class="tbl-wrap"><table>
-      <thead><tr><th>Mês</th><th class="n">Base 2025</th><th class="n">Realizado 2026</th><th class="n">Variação</th><th class="n">Negócios</th><th class="n">${D.todos ? "Pontos (média)" : "Pontos"}</th><th class="n">${D.todos ? "Participantes" : "Posição"}</th></tr></thead>
+      <thead><tr><th>Mês</th><th class="n">Base ${ANO - 1}</th><th class="n">Realizado ${ANO}</th><th class="n">Variação</th><th class="n">Negócios</th><th class="n">${D.todos ? "Pontos (média)" : "Pontos"}</th><th class="n">${D.todos ? "Participantes" : "Posição"}</th></tr></thead>
       <tbody>${linhas}${total}</tbody></table></div>
       <div style="font-size:12px;color:var(--muted);margin-top:8px;${D.todos ? "display:none" : ""}">Por privacidade, o painel mostra apenas a sua posição — os resultados dos demais franqueados não são exibidos.</div></div>
     <div class="grid g2" style="margin-top:14px">
-      <div class="card"><h4>Produção por ramo <small>— 2025 x 2026${sel ? " · " + nomeSel : " · acumulado"}</small></h4>${tabelaComparativo(meses, sel, "por_ramo", "Ramo")}</div>
+      <div class="card"><h4>Produção por ramo <small>— ${ANO - 1} x ${ANO}${sel ? " · " + nomeSel : " · acumulado"}</small></h4>${tabelaComparativo(meses, sel, "por_ramo", "Ramo")}</div>
       <div class="card"><h4>Participação por ramo <small>— ${ANO}${sel ? " · " + nomeSel : " · acumulado"}</small></h4>${(() => {
         const acc = {};
         (sel ? meses.filter(m => noPeriodo(sel, mesDoValor(m))) : meses).forEach(m => (c[m].por_ramo || []).forEach(r => acc[r.nome] = (acc[r.nome] || 0) + r.v26));
@@ -581,18 +643,23 @@ function abaCampanha() {
       (sel ? meses.filter(m => noPeriodo(sel, mesDoValor(m))) : meses).forEach(m => (c[m].por_ramo || []).forEach(r => {
         const a = acc[r.nome] ||= {nome: r.nome, q25: 0, q26: 0}; a.q25 += r.q25; a.q26 += r.q26; }));
       return quadroNegocios(Object.values(acc), "Negócios = lançamentos de produção do relatório (mesma contagem da campanha)."); })()}</div>
-    <div class="card" style="margin-top:14px"><h4>Produção por seguradora <small>— 2025 x 2026${sel ? " · " + nomeSel : " · acumulado"}</small></h4>${tabelaComparativo(meses, sel, "por_seguradora", "Seguradora")}</div>
+    <div class="card" style="margin-top:14px"><h4>Produção por seguradora <small>— ${ANO - 1} x ${ANO}${sel ? " · " + nomeSel : " · acumulado"}</small></h4>${tabelaComparativo(meses, sel, "por_seguradora", "Seguradora")}</div>
   </section>`;
   ligarFiltro();
 
   const di = idxDestaque(sel, meses.map(mesDoValor));
   barras(document.getElementById("ch-camp"), meses.map(m => m.slice(0,3)), [
-    {nome:"Base 2025 (meta de crescimento)", cor:"var(--verde-claro)", valores: meses.map(m => c[m].base_2025)},
-    {nome:"Realizado 2026", cor:"#072a3c", valores: meses.map(m => c[m].realizado_2026)},
+    {nome:`Base ${ANO - 1} (meta de crescimento)`, cor:"var(--verde-claro)", valores: meses.map(m => c[m].base_2025)},
+    {nome:`Realizado ${ANO}`, cor:"#072a3c", valores: meses.map(m => c[m].realizado_2026)},
   ], {destaque: di, fmt: brl0, fmtEixo: eixo,
       linhaRef: {valor: D.meta_minima_campanha, rotulo: "Meta mínima R$ 30 mil"},
       tipExtra: i => D.todos ? `Pontos médios: ${c[meses[i]].pontos}` : `Pontos: ${c[meses[i]].pontos} · ${c[meses[i]].posicao}º lugar`});
 
+  if (D.todos && novo) {  // 2027+: pontos somam várias seguradoras, então mostra o saldo médio do mês
+    barras(document.getElementById("ch-faixa"), meses.map(m => m.slice(0,3)),
+      [{nome: "Saldo médio", cor: "#072a3c", valores: meses.map(m => c[m].pontos)}], {destaque: di});
+    return;
+  }
   if (D.todos) {  // quantos franqueados ficaram em cada faixa de pontos, mês a mês
     const faixa = (m, p) => D.nomes.filter(f => ((D.membros[f].campanha || {})[m] || {}).pontos === p).length;
     barras(document.getElementById("ch-faixa"), meses.map(m => m.slice(0,3)), [
@@ -658,7 +725,7 @@ function tabelaComparativo(meses, sel, chave, rotulo) {
   const t = linhas.reduce((a, r) => ({v25: a.v25 + r.v25, v26: a.v26 + r.v26, q25: a.q25 + r.q25, q26: a.q26 + r.q26}), {v25:0, v26:0, q25:0, q26:0});
   const aviso = faltam.length ? `<div style="font-size:12px;color:var(--muted);margin-top:6px">Sem detalhe de ${rotulo.toLowerCase()} em: ${faltam.join(", ")}.</div>` : "";
   return `<div class="tbl-wrap" style="max-height:380px"><table>
-    <thead><tr><th>${rotulo}</th><th class="n">2025</th><th class="n">2026</th><th class="n">Comparativo</th></tr></thead>
+    <thead><tr><th>${rotulo}</th><th class="n">${ANO - 1}</th><th class="n">${ANO}</th><th class="n">Comparativo</th></tr></thead>
     <tbody>${linhas.map(r => `<tr><td>${esc(r.nome)}</td>
       <td class="n">${brl0(r.v25)}</td>
       <td class="n">${brl0(r.v26)}</td>
@@ -671,7 +738,7 @@ function tabelaComparativo(meses, sel, chave, rotulo) {
 
 function abaConversao() {
   const conv = D.conversao || [], T = "Cotação x Conversão";
-  if (!conv.length) return vazio(T, "Sem cotações registradas para esta unidade.");
+  if (!conv.length) return vazio(T, `Sem cotações registradas em ${ANO} para esta unidade.`);
   const sel = MES.conversao || "";
   const ms = conv.filter(m => noPeriodo(sel, m.mes, ANO));
   const rd = D.rede_conversao.filter(m => noPeriodo(sel, m.mes, ANO));
@@ -844,6 +911,7 @@ function abaComissoesRecebidas() {
   const T = "Comissões — sua remuneração";
   const todas = D.comissoes || [];
   if (!todas.length) return vazio(T, "Ainda não há repasses de comissão para esta unidade.");
+  if (!todas.some(r => r.ano === ANO)) return vazio(T, `Ainda não há repasses de comissão de ${ANO} para esta unidade.`);
   if (todas.every(r => r.tipo === "outros")) return abaComissoesSimples(T, todas);
   // meses com repasse em 2026; 2025 é comparado só nos mesmos meses (período equivalente)
   const mesesDisp = [...new Set(todas.filter(r => r.mes && r.ano === ANO).map(r => r.mes))].sort((a, b) => b - a);
@@ -962,7 +1030,7 @@ function pizzasTipo(rows, A, B) {
 function abaSinistros() {
   const T = "Sinistros pagos";
   const todos = D.sinistros || [];
-  if (!todos.length) return vazio(T, "Nenhum sinistro pago para esta unidade nos relatórios disponíveis.");
+  if (!todos.length) return vazio(T, `Nenhum sinistro pago em ${ANO} para esta unidade nos relatórios disponíveis.`);
   const chaveMes = r => `${r.ano}-${String(r.mes).padStart(2, "0")}`;
   const meses = [...new Set(todos.map(chaveMes))].sort();
   const sel = MES.sinistros || "";
@@ -1059,7 +1127,6 @@ function pizza(itens, rotulo, fmt = brl0, maxFatias = 6) {
 /* linhas da produção no período, com a regra de comparação justa:
    2026 = todos os meses escolhidos; 2025 e crescimento = só os meses que existem nos dois anos
    e já FECHADOS (o mês em andamento entra no total de 2026, mas não na comparação — decisão de 02/12/2026) */
-const MES_ABERTO = (() => { const h = new Date(); return h.getFullYear() === ANO ? h.getMonth() + 1 : null; })();
 function recorteProducao(rows, sel) {
   const doPer = rows.filter(r => noPeriodo(sel, r.mes, r.ano === ANO - 1 ? undefined : ANO) && (r.ano === ANO || r.ano === ANO - 1));
   const m26 = new Set(doPer.filter(r => r.ano === ANO).map(r => r.mes)), m25 = new Set(doPer.filter(r => r.ano === ANO - 1).map(r => r.mes));
@@ -1078,6 +1145,7 @@ function abaProducao() {
   const T = "Produção geral — todos os ramos e produtos";
   const todas = D.producao || [];
   if (!todas.length) return vazio(T, "Sem produção registrada para esta unidade.");
+  if (!todas.some(r => r.ano === ANO)) return vazio(T, `Ainda não há produção de ${ANO} para esta unidade.`);
   const meses26 = [...new Set(todas.filter(r => r.ano === ANO).map(r => r.mes))].sort((a, b) => b - a);
   const sel = MES.producao || "";
   const {r26, comp, aberto, c26, c25} = recorteProducao(todas, sel);
@@ -1262,9 +1330,9 @@ function anexarTodos() {
     linhas.sort((a, b) => a.m.posicao - b.m.posicao);
     tit = `Ranking completo da campanha ${sel ? "— " + (ehTrim(sel) ? sel[1] + "º trimestre" : sel) : "— acumulado"}`;
     nota = "Visível só para o gestor: os franqueados continuam vendo apenas a própria posição.";
-    cab = `<th class="n">Posição</th><th>Franqueado</th><th class="n">Base 2025</th><th class="n">Realizado 2026</th><th class="n">Crescimento</th><th class="n">Negócios</th><th class="n">Pontos</th>`;
+    cab = `<th class="n">Posição</th><th>Franqueado</th><th class="n">Base ${ANO - 1}</th><th class="n">Realizado ${ANO}</th><th class="n">Crescimento</th><th class="n">Negócios</th><th class="n">${D.campanha_formato === "novo" ? "Saldo (pontos − penalidades)" : "Pontos"}</th>`;
     corpo = linhas.map(({f, m}) => `<tr><td class="n"><b>${m.posicao}º</b></td><td>${esc(f)}</td><td class="n">${brl0(m.base_2025)}</td><td class="n">${brl0(m.realizado_2026)}${m.realizado_2026 < D.meta_minima_campanha ? `<div class="aviso">abaixo da meta mínima</div>` : ""}</td>
-      <td class="n">${indicador(m.base_2025, m.realizado_2026)}</td><td class="n">${int(m.negocios_2026)}</td><td class="n"><span class="pill p${Math.min(5, m.pontos)}">${m.pontos} pts</span></td></tr>`).join("");
+      <td class="n">${indicador(m.base_2025, m.realizado_2026)}</td><td class="n">${negTxt(m.negocios_2026)}</td><td class="n"><span class="pill p${Math.min(5, m.pontos)}">${m.pontos} pts</span>${m.penalidades ? `<div class="aviso">${m.pontos_brutos} − ${m.penalidades} de penalidade</div>` : ""}</td></tr>`).join("");
     const b = media("base_2025"), r = media("realizado_2026");
     rodape = `<td></td><td>Média por franqueado (${linhas.length})</td><td class="n">${brl0(b)}</td><td class="n">${brl0(r)}</td><td class="n">${indicador(b, r)}</td><td class="n">${int(Math.round(media("negocios_2026")))}</td><td class="n">${(Math.round(media("pontos") * 10) / 10).toLocaleString("pt-BR")} pts</td>`;
   } else if (ABA === "conversao") {
@@ -1525,7 +1593,7 @@ function abaApolices(id) {
     ? {a: D.canceladas, T: "Apólices canceladas", rotData: "Data de cancelamento", cor: COR_CANCELADAS}
     : {a: D.nao_renovadas, T: "Apólices não renovadas", rotData: "Término de vigência", cor: "#072a3c"};
   const a = cfg.a;
-  if (!a.qtd) return vazio(cfg.T, "Nenhuma apólice no último relatório. 🎉");
+  if (!a.qtd) return vazio(cfg.T, `Nenhuma apólice em ${ANO}. 🎉`);
   const sel = MES[id] || "";
   const lista = filtrarApolices(a, sel);
   const prod = {};
@@ -1537,7 +1605,7 @@ function abaApolices(id) {
     ${titulo(cfg.T, "",
              filtroMes([...a.por_mes].reverse().map(m => [m.mes, nomeMes(m.mes)]), "Todos os meses", opcoesTrim(a.por_mes.filter(m => m.mes.startsWith(String(ANO))).map(m => +m.mes.slice(5)))))}
     <div class="grid g5">
-      ${kpi(sel ? rotuloPeriodo(sel) : "Total no relatório", int(lista.length), "apólices", true)}
+      ${kpi(sel ? rotuloPeriodo(sel) : `Total em ${ANO}`, int(lista.length), "apólices", true)}
       ${kpi("Prêmio líquido", kbrl(premio), "")}
       ${kpi("Prêmio médio", lista.length ? brl0(premio / lista.length) : "—", "por apólice")}
       ${kpi("Principal produto", produtos[0] ? `<span style="font-size:19px">${esc(produtos[0].produto)}</span>` : "—", produtos[0] ? `${int(produtos[0].qtd)} apólices · ${brl0(produtos[0].premio)}` : "")}

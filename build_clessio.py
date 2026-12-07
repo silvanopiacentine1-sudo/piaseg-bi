@@ -107,6 +107,59 @@ def _col_unidade(cols):
     return next(c for c in ("UNIDADE DE NEGOCIO", "DIVISAO", "COLABORADOR") if c in cols)
 
 
+# --- anos (virada 2026 -> 2027): mesmas regras do build_data.py
+def ano_da_pasta(nome):
+    m = re.fullmatch(r"(20\d{2}|\d{2})", str(nome).strip())
+    return None if not m else (int(m[1]) if len(m[1]) == 4 else 2000 + int(m[1]))
+
+
+def pastas_de_ano(base):
+    """[(ano, caminho)] das subpastas de ano de `base`, em ordem."""
+    out = []
+    for p in glob.glob(os.path.join(base, "*")):
+        a = ano_da_pasta(os.path.basename(p))
+        if a and os.path.isdir(p):
+            out.append((a, p))
+    return sorted(out)
+
+
+ANO_CONVERSAO_LEGADO = 2026   # pastas "N - Mês" soltas na raiz da Cotação x Conversão (sem ano) = 2026
+
+
+def _mes_conversao(nome):
+    m = re.match(r"\s*(\d{1,2})\s*-", nome)
+    return int(m[1]) if m and 1 <= int(m[1]) <= 12 else None
+
+
+def pastas_conversao(base):
+    """[(ano, mes, caminho)] das pastas mensais da Cotação x Conversão. Aceita:
+    - "<ano>/N - Mês" (ex.: "2027/1 - Janeiro" ou "27/1 - Janeiro")  -> recomendado a partir de 2027;
+    - "N - Mês AA" / "N - Mês AAAA" na raiz (ano = último número do nome);
+    - "N - Mês" na raiz, sem ano = 2026 (como foi usado em 2026)."""
+    achados = {}
+    for p in sorted(glob.glob(os.path.join(base, "*"))):
+        if not os.path.isdir(p):
+            continue
+        nome = os.path.basename(p)
+        ano = ano_da_pasta(nome)
+        if ano:
+            for q in sorted(glob.glob(os.path.join(p, "*"))):
+                mes = _mes_conversao(os.path.basename(q))
+                if mes and os.path.isdir(q):
+                    achados.setdefault((ano, mes), q)
+            continue
+        mes = _mes_conversao(nome)
+        if not mes:
+            continue
+        numeros = re.findall(r"(?<!\d)(\d{4}|\d{2})(?!\d)", nome[nome.index("-"):])
+        ano = ano_da_pasta(numeros[-1]) if numeros else ANO_CONVERSAO_LEGADO
+        if (ano, mes) in achados:
+            print(f"  AVISO: Cotação x Conversão — duas pastas para {MESES[mes - 1]}/{ano}; usada '{os.path.basename(achados[(ano, mes)])}'")
+            continue
+        achados[(ano, mes)] = p
+    return [(a, m, p) for (a, m), p in sorted(achados.items())]
+
+
 def canonico(nome, crosswalk=None):
     """BI Clessio: painel único — toda linha com unidade preenchida vira UNIDADE (sem exclusão de matriz)."""
     if nome is None or (isinstance(nome, float) and pd.isna(nome)) or not str(nome).strip():
@@ -327,56 +380,74 @@ def _data(v):
     return datetime(int(m[3]), int(m[2]), int(m[1])).date() if m else None
 
 
+def _arquivos_xls(pasta):
+    return sorted((f for f in glob.glob(os.path.join(pasta, "*.[xX][lL][sS]*")) if not os.path.basename(f).startswith("~")),
+                  key=os.path.getmtime)
+
+
 def carregar_nao_renovadas():
-    f = _mais_recente(PASTA_NAO_RENOVADAS)
-    if not f:
+    # Todos os arquivos da pasta SOMAM (um relatório por mês/ano); a mesma apólice em dois arquivos conta uma vez (vale o mais novo).
+    arqs = _arquivos_xls(PASTA_NAO_RENOVADAS)
+    if not arqs:
         print(f"  AVISO: nenhum relatório encontrado em '{os.path.basename(PASTA_NAO_RENOVADAS)}' — tema fica vazio até a próxima atualização")
         return {}, None
-    df = pd.read_excel(f)
-    cols = {normalizar(c): c for c in df.columns}
+    por_chave = {}
+    for f in arqs:
+        df = pd.read_excel(f)
+        cols = {normalizar(c): c for c in df.columns}
+        for _, r in df.iterrows():
+            franq = canonico(r[cols[_col_unidade(cols)]])
+            if not franq:
+                continue
+            termino = _data(r[cols["TERMINO DE VIGENCIA"]])
+            item = {
+                "cliente": str(r[cols["CLIENTE"]]).strip(),
+                "apolice": str(r[cols["APOLICE"]]).strip(),
+                "seguradora": str(r[cols["SEGURADORA"]]).strip(),
+                "produto": str(r[cols["PRODUTO"]]).strip(),
+                "data": termino.isoformat() if termino else None,
+                "premio": num(r[cols["PREMIO LIQUIDO"]]) or 0,
+            }
+            doc = str(r[cols["CPF/CNPJ"]]).strip() if "CPF/CNPJ" in cols else item["cliente"]
+            por_chave[(normalizar(item["seguradora"]), item["apolice"], item["data"], doc)] = (franq, item)
     out = {}
-    for _, r in df.iterrows():
-        franq = canonico(r[cols[_col_unidade(cols)]])
-        if not franq:
-            continue
-        termino = _data(r[cols["TERMINO DE VIGENCIA"]])
-        out.setdefault(franq, []).append({
-            "cliente": str(r[cols["CLIENTE"]]).strip(),
-            "apolice": str(r[cols["APOLICE"]]).strip(),
-            "seguradora": str(r[cols["SEGURADORA"]]).strip(),
-            "produto": str(r[cols["PRODUTO"]]).strip(),
-            "data": termino.isoformat() if termino else None,
-            "premio": num(r[cols["PREMIO LIQUIDO"]]) or 0,
-        })
-    return out, _quando_arquivo(f)
+    for franq, item in por_chave.values():
+        out.setdefault(franq, []).append(item)
+    return out, _quando_arquivo(arqs[-1])
 
 
 def carregar_canceladas():
-    f = _mais_recente(PASTA_CANCELADAS)
-    if not f:
+    # Todos os arquivos SOMAM; dentro do arquivo vale a 1ª linha (endossos repetem a apólice); entre arquivos, o mais novo.
+    arqs = _arquivos_xls(PASTA_CANCELADAS)
+    if not arqs:
         print(f"  AVISO: nenhum relatório encontrado em '{os.path.basename(PASTA_CANCELADAS)}' — tema fica vazio até a próxima atualização")
         return {}, None
-    df = pd.read_excel(f)
-    cols = {normalizar(c): c for c in df.columns}
-    out, vistos = {}, set()
-    for _, r in df.iterrows():
-        franq = canonico(r[cols[_col_unidade(cols)]])
-        if not franq:
-            continue
-        canc = _data(r[cols["DATA CANCELAMENTO"]])
-        chave = (r[cols["SEGURADORA"]], r[cols["APOLICE"]], canc, r[cols["VIGENCIA DO SEGURO"]])
-        if chave in vistos:  # endossos repetem a mesma apólice
-            continue
-        vistos.add(chave)
-        out.setdefault(franq, []).append({
-            "cliente": str(r[cols["CLIENTE"]]).strip(),
-            "apolice": str(r[cols["APOLICE"]]).strip(),
-            "seguradora": str(r[cols["SEGURADORA"]]).strip(),
-            "produto": str(r[cols["CELULA"]]).strip(),
-            "data": canc.isoformat() if canc else None,
-            "premio": num(r[cols["PREMIO LIQUIDO"]]) or 0,
-        })
-    return out, _quando_arquivo(f)
+    por_chave = {}
+    for f in arqs:
+        df = pd.read_excel(f)
+        cols = {normalizar(c): c for c in df.columns}
+        do_arquivo = {}
+        for _, r in df.iterrows():
+            franq = canonico(r[cols[_col_unidade(cols)]])
+            if not franq:
+                continue
+            canc = _data(r[cols["DATA CANCELAMENTO"]])
+            chave = (normalizar(r[cols["SEGURADORA"]]), str(r[cols["APOLICE"]]).strip(), canc, str(r[cols["VIGENCIA DO SEGURO"]]))
+            if chave in do_arquivo:
+                continue
+            do_arquivo[chave] = (franq, {
+                "cliente": str(r[cols["CLIENTE"]]).strip(),
+                "apolice": str(r[cols["APOLICE"]]).strip(),
+                "seguradora": str(r[cols["SEGURADORA"]]).strip(),
+                "produto": str(r[cols["CELULA"]]).strip(),
+                "data": canc.isoformat() if canc else None,
+                "premio": num(r[cols["PREMIO LIQUIDO"]]) or 0,
+            })
+        por_chave.update(do_arquivo)
+    out = {}
+    for franq, item in por_chave.values():
+        out.setdefault(franq, []).append(item)
+    return out, _quando_arquivo(arqs[-1])
 
 
 def resumo_apolices(lista):
@@ -415,13 +486,10 @@ def carregar_conversao(cw):
     """Mesmos filtros do 'Indicador de Conversão' mensal:
     cotações sem 'Renovação Própria Corretora', sem matriz, cliente único, sem consórcio/financiamento;
     negócios efetivados sem prêmio negativo (cancelado/estorno), sem matriz, sem consórcio/financiamento."""
-    out = {}       # franq -> mes -> {...}
-    rede = {}      # mes -> {cotacoes, efetivados}
-    for pasta in sorted(glob.glob(os.path.join(PASTA_CONVERSAO, "*")), key=lambda p: int(re.match(r"\d+", os.path.basename(p)).group() if re.match(r"\d+", os.path.basename(p)) else 99)):
-        m = re.match(r"(\d+)\s*-", os.path.basename(pasta))
-        if not m or not os.path.isdir(pasta):
-            continue
-        mes = int(m[1])
+    out = {}       # franq -> (ano, mes) -> {...}
+    rede = {}      # (ano, mes) -> {cotacoes, efetivados}
+    for ano, mes_n, pasta in pastas_conversao(PASTA_CONVERSAO):
+        mes = (ano, mes_n)
         f_orc, f_prod = _arquivo(pasta, "ORCAMENTO"), _arquivo(pasta, "PRODUCAO")
         if not f_orc or not f_prod:
             continue
@@ -647,9 +715,10 @@ def carregar_producao_geral(cw):
     estão lá vêm da "Análise de Produção" da pasta Cotação x Conversão (sem base 2025 para comparar).
     Retorna franq -> [{ano, mes, ramo, seguradora, valor, qtd}]."""
     brutos = {}  # (ano, mes) -> [df padronizado]
-    for ano in ("25", "26"):
+    for ano_cheio_pasta, pasta_ano in pastas_de_ano(PASTA_CAMPANHA):
+        ano = str(ano_cheio_pasta)[-2:]
         por_mes, vistos_md5 = {}, set()
-        for f in glob.glob(os.path.join(PASTA_CAMPANHA, ano, "*.[xX][lL][sS]*")):
+        for f in glob.glob(os.path.join(pasta_ano, "*.[xX][lL][sS]*")):
             nome = os.path.basename(f)
             if nome.startswith(("~", ".")):
                 continue
@@ -691,13 +760,12 @@ def carregar_producao_geral(cw):
         for mes, dfs in por_mes.items():
             # arquivos com nome de mês ("outubro 16", "outubro 17"...) = um dia de vendas cada: SOMAM
             brutos[(2000 + int(ano), mes)] = pd.concat([_padroniza_producao(d, cw) for d in dfs], ignore_index=True)
-    for pasta in glob.glob(os.path.join(PASTA_CONVERSAO, "*")):
-        m = re.match(r"(\d+)\s*-", os.path.basename(pasta))
-        if not m or (2026, int(m[1])) in brutos or not os.path.isdir(pasta):
+    for ano_c, mes_c, pasta in pastas_conversao(PASTA_CONVERSAO):
+        if (ano_c, mes_c) in brutos:
             continue
         f = _arquivo(pasta, "PRODUCAO")
         if f:
-            brutos[(2026, int(m[1]))] = _padroniza_producao(pd.read_excel(f), cw)
+            brutos[(ano_c, mes_c)] = _padroniza_producao(pd.read_excel(f), cw)
     out = {}
     for (ano, mes), df in brutos.items():
         df = df[df["F"].notna()]
@@ -816,7 +884,7 @@ def main():
             "campanha": campanha.get(f, {}),
             "nao_renovadas": resumo_apolices(nao_ren.get(f, [])),
             "canceladas": resumo_apolices(canc.get(f, [])),
-            "conversao": [dict(mes=m, rotulo=MESES[m - 1], **conv_f[m]) for m in sorted(conv_f)],
+            "conversao": [dict(ano=a, mes=m, rotulo=MESES[m - 1], **conv_f[(a, m)]) for a, m in sorted(conv_f)],
             "comissoes": comis.get(f, []),
             "sinistros": sinis.get(f, []),
             "comissoes_a_receber": a_receber.get(f),
@@ -831,7 +899,7 @@ def main():
         "trimestres_campanha": trimestres,
         "fontes": {"campanha": at_camp, "nao_renovadas": at_nr, "canceladas": at_canc, "comissoes": arq_comis},
         # médias da rede (agregadas, sem expor nenhum outro franqueado)
-        "rede_conversao": [{"mes": m, "rotulo": MESES[m - 1], **v} for m, v in sorted(rede.items())],
+        "rede_conversao": [{"ano": a, "mes": m, "rotulo": MESES[m - 1], **v} for (a, m), v in sorted(rede.items())],
         "franqueados": dados,
         "posicao_repasses": {"a_receber": pos_receber, "liberados": pos_liberados},
         # média por franqueado (só entre quem tem valor) — número agregado, não expõe nenhuma unidade
@@ -848,7 +916,7 @@ def main():
         print(f"  {nome}: {sum(1 for d in dados.values() if d[chave] and (d[chave] if chave == 'campanha' else d[chave]['qtd']))} franqueados com dados")
     if sem_unidade:
         print(f"  AVISO: vendedores da cotação sem unidade identificada (fora do BI): {', '.join(sem_unidade)}")
-    print(f"  conversão: meses {[r['rotulo'] for r in saida['rede_conversao']]}")
+    print(f"  conversão: meses {[r['rotulo'] + '/' + str(r['ano']) for r in saida['rede_conversao']]}")
 
 
 if __name__ == "__main__":

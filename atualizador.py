@@ -188,8 +188,10 @@ def campanha_atualizada_hoje():
     """A planilha da campanha é regerada pela automação da campanha por volta das 10h; confere se a CÓPIA BAIXADA
     (a que o build lê, com a data do Drive) já é a de hoje. Consultar o Drive depois de baixar dava falso positivo
     quando a planilha nova chegava no meio da atualização (28/10/2026: BI ficou com a planilha do dia anterior)."""
-    c = os.path.join(ESPELHO, PASTAS_DIARIAS[0], "Comparativo_Campanha_Jan25_vs_Jan26.xlsx")
-    return os.path.exists(c) and datetime.fromtimestamp(os.path.getmtime(c), FUSO).date() == agora().date()
+    # virada de ano (07/12/2026): vale a planilha de qualquer ano (Jan25_vs_Jan26 = 2026, Comparativo_Campanha_2027...)
+    import glob as _glob
+    arqs = _glob.glob(os.path.join(ESPELHO, PASTAS_DIARIAS[0], "Comparativo_Campanha_*.xlsx"))
+    return any(datetime.fromtimestamp(os.path.getmtime(c), FUSO).date() == agora().date() for c in arqs)
 
 
 # ------------------------------------------------------------------ build

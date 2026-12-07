@@ -103,6 +103,61 @@ def _em_pasta_privada(caminho):
     return any(p in PASTAS_PRIVADAS for p in partes)
 
 
+# ------------------------------------------------------------------ anos (virada de ano, 07/12/2026)
+# Pastas de ano: "25", "26", "27"... ou "2025", "2026"... (qualquer ano: não há mais ano fixo no código).
+
+def ano_da_pasta(nome):
+    m = re.fullmatch(r"(20\d{2}|\d{2})", str(nome).strip())
+    return None if not m else (int(m[1]) if len(m[1]) == 4 else 2000 + int(m[1]))
+
+
+def pastas_de_ano(base):
+    """[(ano, caminho)] das subpastas de ano de `base`, em ordem."""
+    out = []
+    for p in glob.glob(os.path.join(base, "*")):
+        a = ano_da_pasta(os.path.basename(p))
+        if a and os.path.isdir(p):
+            out.append((a, p))
+    return sorted(out)
+
+
+ANO_CONVERSAO_LEGADO = 2026   # pastas "N - Mês" soltas na raiz da Cotação x Conversão (sem ano) = 2026
+
+
+def _mes_conversao(nome):
+    m = re.match(r"\s*(\d{1,2})\s*-", nome)
+    return int(m[1]) if m and 1 <= int(m[1]) <= 12 else None
+
+
+def pastas_conversao(base):
+    """[(ano, mes, caminho)] das pastas mensais da Cotação x Conversão. Aceita:
+    - "<ano>/N - Mês" (ex.: "2027/1 - Janeiro" ou "27/1 - Janeiro")  -> recomendado a partir de 2027;
+    - "N - Mês AA" / "N - Mês AAAA" na raiz (ano = último número do nome);
+    - "N - Mês" na raiz, sem ano = 2026 (como foi usado em 2026)."""
+    achados = {}
+    for p in sorted(glob.glob(os.path.join(base, "*"))):
+        if not os.path.isdir(p):
+            continue
+        nome = os.path.basename(p)
+        ano = ano_da_pasta(nome)
+        if ano:
+            for q in sorted(glob.glob(os.path.join(p, "*"))):
+                mes = _mes_conversao(os.path.basename(q))
+                if mes and os.path.isdir(q):
+                    achados.setdefault((ano, mes), q)
+            continue
+        mes = _mes_conversao(nome)
+        if not mes:
+            continue
+        numeros = re.findall(r"(?<!\d)(\d{4}|\d{2})(?!\d)", nome[nome.index("-"):])
+        ano = ano_da_pasta(numeros[-1]) if numeros else ANO_CONVERSAO_LEGADO
+        if (ano, mes) in achados:
+            print(f"  AVISO: Cotação x Conversão — duas pastas para {MESES[mes - 1]}/{ano}; usada '{os.path.basename(achados[(ano, mes)])}'")
+            continue
+        achados[(ano, mes)] = p
+    return [(a, m, p) for (a, m), p in sorted(achados.items())]
+
+
 def canonico(nome, crosswalk=None):
     """Nome de qualquer relatório -> nome do franqueado como está na campanha. None = excluído."""
     if nome is None or (isinstance(nome, float) and pd.isna(nome)):
@@ -128,7 +183,7 @@ def canonico(nome, crosswalk=None):
 def crosswalk_grupo_divisao():
     """Grupo de Produção (vendedor) -> Divisão (franqueado), a partir dos exports da campanha que têm as duas colunas."""
     cw = {}
-    for f in glob.glob(os.path.join(PASTA_CAMPANHA, "2[56]", "*.[xX][lL][sS]*")):
+    for f in [f for _, p in pastas_de_ano(PASTA_CAMPANHA) for f in glob.glob(os.path.join(p, "*.[xX][lL][sS]*"))]:
         try:
             df = pd.read_excel(f)
         except Exception:
@@ -318,6 +373,141 @@ def carregar_campanha_detalhe(meses_campanha):
     return out
 
 
+# ------------------------------------------------------------------ campanha 2027 em diante (formato novo)
+# A automação da campanha grava "Comparativo_Campanha_<AAAA>.xlsx" (campanha_2027.py, repo piaseg-campanha):
+#   "Ranking Acumulado" / "Ranking Nº Trimestre": Posição, Unidade, Total <ano-1>, Total <ano>, Crescimento %, Pontos, Penalidades, Saldo
+#   "<Mmm><aa> Resumo": Posição, Unidade, Total Mmm/<aa-1>, Total Mmm/<aa>, Crescimento %, Meta..., Pontos do mês, Penalidades, Saldo
+#   "<Mmm><aa> Seguradoras": Unidade, Seguradora, Série, Vendido Mmm/<aa-1>, Vendido Mmm/<aa>, ...  (linha "TOTAL DO MÊS")
+#   "Base <Mmm><aa>": Prêmio, Início de Vigência, Seguradora, Grupo, Série, Unidade, Ramo (lançamentos do ano corrente)
+# O ranking é pelo SALDO (pontos − penalidades): no BI, "pontos" = saldo; pontos_brutos e penalidades vão junto.
+# Chaves internas mantidas do formato 2026: base_2025 = base (ano anterior), realizado_2026 = realizado (ano da campanha),
+# v25/q25 = ano anterior, v26/q26 = ano da campanha (a tela usa ANO-1 / ANO nos rótulos).
+
+def _arq_campanha_nova(ano):
+    return os.path.join(PASTA_CAMPANHA, f"Comparativo_Campanha_{ano}.xlsx")
+
+
+def anos_campanha_nova():
+    anos = []
+    for f in glob.glob(os.path.join(PASTA_CAMPANHA, "Comparativo_Campanha_*.xlsx")):
+        m = re.fullmatch(r"Comparativo_Campanha_(20\d{2})\.xlsx", os.path.basename(f))
+        if m and int(m[1]) >= 2027:
+            anos.append(int(m[1]))
+    return sorted(anos)
+
+
+def carregar_campanha_nova(ano):
+    """(por_franq, meses, trimestres, quando) ou None se a planilha ainda não tiver dados (placeholder)."""
+    caminho = _arq_campanha_nova(ano)
+    if not os.path.exists(caminho):
+        return None
+    xls = pd.ExcelFile(caminho)
+    if "Ranking Acumulado" not in xls.sheet_names:
+        return None
+    aa, ab = str(ano)[-2:], str(ano - 1)[-2:]
+    por_franq = {}
+
+    def ler(aba, rotulo, col_base, col_atual, col_pontos):
+        df = xls.parse(aba)
+        df = df[df["Unidade"].notna() & df["Posição"].notna()]
+        for _, r in df.iterrows():
+            f = canonico(r["Unidade"])
+            if not f:
+                continue
+            pts = int(num(r.get(col_pontos)) or 0)
+            pen = abs(int(num(r.get("Penalidades")) or 0))
+            saldo = int(num(r.get("Saldo"))) if num(r.get("Saldo")) is not None else pts - pen
+            por_franq.setdefault(f, {})[rotulo] = {
+                "posicao": int(re.sub(r"\D", "", str(r["Posição"])) or 0), "participantes": len(df),
+                "base_2025": num(r[col_base]) or 0, "realizado_2026": num(r[col_atual]) or 0,
+                "negocios_2025": None, "negocios_2026": None,
+                "variacao_pct": num(r.get("Crescimento %")),
+                "pontos": saldo, "pontos_brutos": pts, "penalidades": pen,
+            }
+
+    ler("Ranking Acumulado", "Geral", f"Total {ano - 1}", f"Total {ano}", "Pontos")
+    trimestres = []
+    for q in range(1, 5):
+        aba = f"Ranking {q}º Trimestre"
+        if aba in xls.sheet_names:
+            ler(aba, f"T{q}", f"Total {ano - 1}", f"Total {ano}", "Pontos")
+            trimestres.append(f"T{q}")
+    meses = []
+    for i, mes in enumerate(MESES):
+        ab3 = MES_ABREV[i]
+        aba = f"{ab3}{aa} Resumo"
+        if aba in xls.sheet_names:
+            ler(aba, mes, f"Total {ab3}/{ab}", f"Total {ab3}/{aa}", "Pontos do mês")
+            meses.append(mes)
+    _detalhe_campanha_nova(xls, ano, meses, por_franq)
+    return por_franq, meses, trimestres, _quando_arquivo(caminho)
+
+
+def _detalhe_campanha_nova(xls, ano, meses, por_franq):
+    """Por mês e franqueado: por_seguradora (aba Seguradoras, exata) e por_ramo + negócios.
+    Ramo/negócios do ano corrente vêm da aba Base; os do ano anterior, do export da pasta <aa-1>/ cujos totais por
+    franqueado batem com o Resumo (melhor faltar do que mostrar número diferente)."""
+    aa = str(ano)[-2:]
+    pasta_base = next((p for a, p in pastas_de_ano(PASTA_CAMPANHA) if a == ano - 1), None)
+    fontes_base = _ler_fontes(pasta_base) if pasta_base else []
+    sem = []
+    for i, mes in enumerate(MESES):
+        if mes not in meses:
+            continue
+        ab3 = MES_ABREV[i]
+        alvo_base = {f: round(c[mes]["base_2025"], 0) for f, c in por_franq.items() if mes in c and round(c[mes]["base_2025"], 0)}
+        aba_seg = f"{ab3}{aa} Seguradoras"
+        if aba_seg in xls.sheet_names:
+            sg = xls.parse(aba_seg)
+            sg = sg[sg["Unidade"].notna() & (sg["Seguradora"].astype(str).str.strip().str.upper() != "TOTAL DO MÊS")]
+            cb = next((c for c in sg.columns if str(c).startswith("Vendido") and str(c).endswith(f"/{str(ano - 1)[-2:]}")), None)
+            ca = next((c for c in sg.columns if str(c).startswith("Vendido") and str(c).endswith(f"/{aa}")), None)
+            if cb and ca:
+                sg = sg.assign(F=sg["Unidade"].apply(canonico))
+                for f, g in sg[sg["F"].notna()].groupby("F"):
+                    if mes in por_franq.get(f, {}):
+                        por_franq[f][mes]["por_seguradora"] = [
+                            {"nome": str(r["Seguradora"]).strip(), "v25": num(r[cb]) or 0, "q25": 0, "v26": num(r[ca]) or 0, "q26": 0}
+                            for _, r in g.iterrows()]
+        aba_base = f"Base {ab3}{aa}"
+        if aba_base not in xls.sheet_names:
+            sem.append(f"{mes}/{ano}")
+            continue
+        b = xls.parse(aba_base).rename(columns={"Prêmio": "PREMIO"})
+        b["F"] = b["Unidade"].apply(canonico)
+        b["PREMIO"] = pd.to_numeric(b["PREMIO"], errors="coerce").fillna(0)
+        b = b[b["F"].notna()]
+        ant = next((x for x in sorted(fontes_base, key=len, reverse=True) if _bate(_totais(x), alvo_base)), None)
+        if ant is None and alvo_base:
+            sem.append(f"{mes}/{ano - 1}")
+        for f in set(b["F"]) | (set(ant["F"].dropna()) if ant is not None else set()):
+            if mes not in por_franq.get(f, {}):
+                continue
+            d26 = b[b["F"] == f]
+            a26 = d26.groupby(d26["Ramo"].astype(str).str.strip())["PREMIO"].agg(["sum", "count"])
+            reg = por_franq[f][mes]
+            reg["negocios_2026"] = int(len(d26))
+            if ant is None:
+                reg["por_ramo"] = None
+                continue
+            d25 = ant[ant["F"] == f]
+            a25 = d25.groupby(d25["RAMO"].astype(str).str.strip())["PREMIO"].agg(["sum", "count"])
+            reg["negocios_2025"] = int(len(d25))
+            reg["por_ramo"] = [{"nome": k, "v25": round(float(a25["sum"].get(k, 0)), 2), "q25": int(a25["count"].get(k, 0)),
+                                "v26": round(float(a26["sum"].get(k, 0)), 2), "q26": int(a26["count"].get(k, 0))}
+                               for k in sorted(set(a25.index) | set(a26.index))]
+    # negócios do acumulado e dos trimestres = soma dos meses (quando todos os meses têm a contagem)
+    for f, c in por_franq.items():
+        for rot, ms in [("Geral", meses)] + [(f"T{q}", [m for m in TRIMESTRES[q] if m in meses]) for q in TRIMESTRES]:
+            if rot not in c or not ms:
+                continue
+            for k in ("negocios_2025", "negocios_2026"):
+                vals = [c[m][k] for m in ms if m in c]
+                c[rot][k] = sum(vals) if vals and all(v is not None for v in vals) else None
+    if sem:
+        print(f"  AVISO: campanha {ano} — sem detalhe por ramo (nenhum export bate com a planilha): {', '.join(sem)}")
+
+
 # ------------------------------------------------------------------ apólices
 
 def _mais_recente(pasta):
@@ -368,31 +558,42 @@ def carregar_nao_renovadas():
 
 
 def carregar_canceladas():
-    f = _mais_recente(PASTA_CANCELADAS)
-    if not f:
+    # Todos os arquivos da pasta SOMAM (07/12/2026, mesma regra das não renovadas desde 30/10): o usuário passou a salvar
+    # um relatório por mês ("out 01 a 31", "NOV 01 A 30 2026") e a regra antiga ("XLS mais recente") escondia jan–out.
+    # A mesma apólice em dois arquivos conta uma vez (vale o arquivo mais novo); endossos repetidos contam uma vez.
+    arqs = sorted(
+        (f for f in glob.glob(os.path.join(PASTA_CANCELADAS, "*.[xX][lL][sS]*")) if not os.path.basename(f).startswith("~")),
+        key=os.path.getmtime,
+    )
+    if not arqs:
         print(f"  AVISO: nenhum relatório encontrado em '{os.path.basename(PASTA_CANCELADAS)}' — tema fica vazio até a próxima atualização")
         return {}, None
-    df = pd.read_excel(f)
-    cols = {normalizar(c): c for c in df.columns}
-    out, vistos = {}, set()
-    for _, r in df.iterrows():
-        franq = canonico(r[cols["UNIDADE DE NEGOCIO"]])
-        if not franq:
-            continue
-        canc = _data(r[cols["DATA CANCELAMENTO"]])
-        chave = (r[cols["SEGURADORA"]], r[cols["APOLICE"]], canc, r[cols["VIGENCIA DO SEGURO"]])
-        if chave in vistos:  # endossos repetem a mesma apólice
-            continue
-        vistos.add(chave)
-        out.setdefault(franq, []).append({
-            "cliente": str(r[cols["CLIENTE"]]).strip(),
-            "apolice": str(r[cols["APOLICE"]]).strip(),
-            "seguradora": str(r[cols["SEGURADORA"]]).strip(),
-            "produto": str(r[cols["CELULA"]]).strip(),
-            "data": canc.isoformat() if canc else None,
-            "premio": num(r[cols["PREMIO LIQUIDO"]]) or 0,
-        })
-    return out, _quando_arquivo(f)
+    por_chave = {}
+    for f in arqs:
+        df = pd.read_excel(f)
+        cols = {normalizar(c): c for c in df.columns}
+        do_arquivo = {}   # dentro do arquivo vale a 1ª linha (endossos repetem a apólice); entre arquivos, o mais novo
+        for _, r in df.iterrows():
+            franq = canonico(r[cols["UNIDADE DE NEGOCIO"]])
+            if not franq:
+                continue
+            canc = _data(r[cols["DATA CANCELAMENTO"]])
+            chave = (normalizar(r[cols["SEGURADORA"]]), str(r[cols["APOLICE"]]).strip(), canc, str(r[cols["VIGENCIA DO SEGURO"]]).strip())
+            if chave in do_arquivo:
+                continue
+            do_arquivo[chave] = (franq, {
+                "cliente": str(r[cols["CLIENTE"]]).strip(),
+                "apolice": str(r[cols["APOLICE"]]).strip(),
+                "seguradora": str(r[cols["SEGURADORA"]]).strip(),
+                "produto": str(r[cols["CELULA"]]).strip(),
+                "data": canc.isoformat() if canc else None,
+                "premio": num(r[cols["PREMIO LIQUIDO"]]) or 0,
+            })
+        por_chave.update(do_arquivo)
+    out = {}
+    for franq, item in por_chave.values():
+        out.setdefault(franq, []).append(item)
+    return out, _quando_arquivo(arqs[-1])
 
 
 def resumo_apolices(lista):
@@ -431,13 +632,10 @@ def carregar_conversao(cw):
     """Mesmos filtros do 'Indicador de Conversão' mensal:
     cotações sem 'Renovação Própria Corretora', sem matriz, cliente único, sem consórcio/financiamento;
     negócios efetivados sem prêmio negativo (cancelado/estorno), sem matriz, sem consórcio/financiamento."""
-    out = {}       # franq -> mes -> {...}
-    rede = {}      # mes -> {cotacoes, efetivados}
-    for pasta in sorted(glob.glob(os.path.join(PASTA_CONVERSAO, "*")), key=lambda p: int(re.match(r"\d+", os.path.basename(p)).group() if re.match(r"\d+", os.path.basename(p)) else 99)):
-        m = re.match(r"(\d+)\s*-", os.path.basename(pasta))
-        if not m or not os.path.isdir(pasta):
-            continue
-        mes = int(m[1])
+    out = {}       # franq -> (ano, mes) -> {...}
+    rede = {}      # (ano, mes) -> {cotacoes, efetivados}
+    for ano, mes_n, pasta in pastas_conversao(PASTA_CONVERSAO):
+        mes = (ano, mes_n)
         f_orc, f_prod = _arquivo(pasta, "ORCAMENTO"), _arquivo(pasta, "PRODUCAO")
         if not f_orc or not f_prod:
             continue
@@ -509,8 +707,9 @@ def carregar_comissoes():
     o arquivo conta como o período inteiro do ano (mes = None).
     Retorna franq -> [{ano, mes, tipo, celula, valor, qtd}]."""
     out, arquivos = {}, {}
-    for ano in ("25", "26"):
-        for f in sorted(glob.glob(os.path.join(PASTA_COMISSOES, ano, "*.[xX][lL][sS]*"))):
+    for ano_cheio, pasta_ano in pastas_de_ano(PASTA_COMISSOES):
+        ano = str(ano_cheio)[-2:]
+        for f in sorted(glob.glob(os.path.join(pasta_ano, "*.[xX][lL][sS]*"))):
             if os.path.basename(f).startswith(("~", ".")):
                 continue
             df = pd.read_excel(f)
@@ -535,7 +734,7 @@ def carregar_comissoes():
             g = df.groupby(["_F", "_MES", "_T", "_C"], dropna=False)["_V"].agg(["sum", "count"])
             for (franq, mes, tipo, cel), r in g.iterrows():
                 out.setdefault(franq, []).append({
-                    "ano": 2000 + int(ano), "mes": None if pd.isna(mes) else int(mes),
+                    "ano": ano_cheio, "mes": None if pd.isna(mes) else int(mes),
                     "tipo": tipo, "celula": cel, "valor": round(float(r["sum"]), 2), "qtd": int(r["count"]),
                 })
     tem_mes = any(r["mes"] for lst in out.values() for r in lst)
@@ -649,9 +848,10 @@ def carregar_producao_geral(cw):
     estão lá vêm da "Análise de Produção" da pasta Cotação x Conversão (sem base 2025 para comparar).
     Retorna franq -> [{ano, mes, ramo, seguradora, valor, qtd}]."""
     brutos = {}  # (ano, mes) -> [df padronizado]
-    for ano in ("25", "26"):
+    for ano_cheio, pasta_ano in pastas_de_ano(PASTA_CAMPANHA):
+        ano = str(ano_cheio)[-2:]
         nomeados, sem_nome, vistos = {}, {}, set()
-        for f in sorted(glob.glob(os.path.join(PASTA_CAMPANHA, ano, "*.[xX][lL][sS]*"))):
+        for f in sorted(glob.glob(os.path.join(pasta_ano, "*.[xX][lL][sS]*"))):
             nome = os.path.basename(f)
             if nome.startswith(("~", ".")) or _md5(f) in vistos:
                 continue  # download repetido (conteúdo idêntico) conta uma vez
@@ -676,13 +876,12 @@ def carregar_producao_geral(cw):
             for d in pads:
                 d["PREMIO"] = d["PREMIO"].round(2)
             brutos[(2000 + int(ano), mes)] = pads[0] if len(pads) == 1 else _uniao_sem_duplicar(pads)
-    for pasta in glob.glob(os.path.join(PASTA_CONVERSAO, "*")):
-        m = re.match(r"(\d+)\s*-", os.path.basename(pasta))
-        if not m or (2026, int(m[1])) in brutos or not os.path.isdir(pasta):
+    for ano_c, mes_c, pasta in pastas_conversao(PASTA_CONVERSAO):
+        if (ano_c, mes_c) in brutos:
             continue
         f = _arquivo(pasta, "PRODUCAO")
         if f:
-            brutos[(2026, int(m[1]))] = _padroniza_producao(pd.read_excel(f), cw)
+            brutos[(ano_c, mes_c)] = _padroniza_producao(pd.read_excel(f), cw)
     out = {}
     for (ano, mes), df in brutos.items():
         df = df[df["F"].notna()]
@@ -709,10 +908,12 @@ def gerar_treinamento(base):
     v = lambda a, b: round(rnd.uniform(a, b), 2)
 
     # campanha: posição/pontos inventados, participantes = tamanho real do ranking (só um número de contexto)
+    ca26 = base["campanha_anos"].get("2026") or {"meses": [], "trimestres": []}   # exemplo fixo: campanha 2026
+    camp26 = lambda d: d.get("campanhas", {}).get("2026", {})
     campanha = {}
-    for mes in base["meses_campanha"]:
+    for mes in ca26["meses"]:
         b, r = v(45000, 90000), v(40000, 110000)
-        part = max((d["campanha"].get(mes, {}).get("participantes", 0) for d in base["franqueados"].values()), default=30) or 30
+        part = max((camp26(d).get(mes, {}).get("participantes", 0) for d in base["franqueados"].values()), default=30) or 30
         pts = 5 if r > b * 1.2 and r >= 30000 else 3 if r > b and r >= 30000 else 0
         det = lambda tot, nomes, w: [{"nome": n, "v25": round(tot[0] * x * rnd.uniform(.8, 1.2), 2), "q25": rnd.randint(1, 30),
                                        "v26": round(tot[1] * x * rnd.uniform(.8, 1.2), 2), "q26": rnd.randint(1, 30)} for n, x in zip(nomes, w)]
@@ -727,20 +928,20 @@ def gerar_treinamento(base):
                 "negocios_2025": sum(x["negocios_2025"] for x in ms), "negocios_2026": sum(x["negocios_2026"] for x in ms),
                 "variacao_pct": (r - b) / b if b else None, "pontos": sum(x["pontos"] for x in ms)}
     if campanha:
-        part = max((d["campanha"].get("Geral", {}).get("participantes", 0) for d in base["franqueados"].values()), default=30)
-        campanha["Geral"] = periodo(base["meses_campanha"], part)
-        for t in base["trimestres_campanha"]:
+        part = max((camp26(d).get("Geral", {}).get("participantes", 0) for d in base["franqueados"].values()), default=30)
+        campanha["Geral"] = periodo(ca26["meses"], part)
+        for t in ca26["trimestres"]:
             campanha[t] = periodo(TRIMESTRES[int(t[1])], part)
 
     # conversão + "média da rede" também inventada
     conversao, rede = [], []
-    for r_ in base["rede_conversao"]:
+    for r_ in [x for x in base["rede_conversao"] if x["ano"] == 2026]:
         cot, ef = rnd.randint(40, 80), rnd.randint(30, 70)
-        conversao.append({"mes": r_["mes"], "rotulo": r_["rotulo"], "cotacoes": cot, "efetivados": ef, "premio_efetivado": v(60000, 140000),
+        conversao.append({"ano": 2026, "mes": r_["mes"], "rotulo": r_["rotulo"], "cotacoes": cot, "efetivados": ef, "premio_efetivado": v(60000, 140000),
                           "situacao": {"Efetivado": ef // 2, "Negócios perdidos": cot // 4, "Transmitidos": cot // 3, "Calculado": cot // 8},
                           "por_ramo": [{"ramo": n, "cotacoes": max(0, round(cot * x)), "efetivados": max(0, round(ef * x))} for n, x in zip(ramos, pesos)],
                           "por_vendedor": [{"vendedor": n, "cotacoes": round(cot * x), "efetivados": round(ef * x)} for n, x in zip(vend, [.5, .3, .2])]})
-        rede.append({"mes": r_["mes"], "rotulo": r_["rotulo"], "cotacoes": cot * 30, "efetivados": round(ef * 30 * rnd.uniform(.85, 1.1))})
+        rede.append({"ano": 2026, "mes": r_["mes"], "rotulo": r_["rotulo"], "cotacoes": cot * 30, "efetivados": round(ef * 30 * rnd.uniform(.85, 1.1))})
 
     def apolices(qtd, campo_mes):
         lista = []
@@ -768,7 +969,7 @@ def gerar_treinamento(base):
                 for sg, y in zip(segs, [.3, .25, .2, .15, .1]):
                     producao.append({"ano": ano, "mes": mes, "ramo": ramo, "seguradora": sg,
                                      "valor": round(v(70000, 120000) * x * y * (1.12 if ano == 2026 else 1), 2), "qtd": rnd.randint(1, 8)})
-    return {"nome": "TREINAMENTO (exemplo fictício)", "ficticio": True, "campanha": campanha,
+    return {"nome": "TREINAMENTO (exemplo fictício)", "ficticio": True, "campanha": campanha, "campanhas": {"2026": campanha},
             "nao_renovadas": apolices(40, "termino"), "canceladas": apolices(12, "cancelamento"),
             "conversao": conversao, "rede_conversao": rede, "comissoes": comissoes, "sinistros": sinistros, "producao": producao,
             "comissoes_a_receber": v(18000, 32000), "comissoes_liberadas": v(4000, 9000)}
@@ -778,6 +979,7 @@ def gerar_treinamento(base):
 
 def main():
     cw = crosswalk_grupo_divisao()
+    # campanha 2026 (formato antigo: Comparativo_Campanha_Jan25_vs_Jan26.xlsx)
     campanha, meses_campanha, at_camp = carregar_campanha()
     detalhe = carregar_campanha_detalhe(meses_campanha)
     for franq, por_mes in detalhe.items():
@@ -793,6 +995,13 @@ def main():
         trimestres.append(f"T{q}")
         for f, d in ranking_periodo(campanha, ms).items():
             campanha[f][f"T{q}"] = d
+    # campanhas por ano (virada de ano): 2026 + cada Comparativo_Campanha_<AAAA>.xlsx que já tenha dados
+    campanhas = {2026: (campanha, meses_campanha, trimestres, at_camp, "2026")}
+    for ano_c in anos_campanha_nova():
+        nova = carregar_campanha_nova(ano_c)
+        if nova and nova[1]:
+            campanhas[ano_c] = (*nova, "novo")
+    ano_camp = max(campanhas)
     nao_ren, at_nr = carregar_nao_renovadas()
     canc, at_canc = carregar_canceladas()
     conv, rede = carregar_conversao(cw)
@@ -805,17 +1014,20 @@ def main():
     # Só entra quem é unidade franqueada (está na campanha ou nos relatórios de apólices) ou tem login vinculado;
     # vendedores soltos da cotação sem unidade identificada ficam de fora e são listados no aviso abaixo.
     vinculados = set(carregar_vinculos()["vinculos"])
-    franqueados = sorted(set(campanha) | set(nao_ren) | set(canc) | set(comis) | set(sinis) | set(a_receber) | set(liberados) | (vinculados & set(conv)))
+    todos_camp = set().union(*(set(c[0]) for c in campanhas.values()))
+    franqueados = sorted(todos_camp | set(nao_ren) | set(canc) | set(comis) | set(sinis) | set(a_receber) | set(liberados) | (vinculados & set(conv)))
     sem_unidade = sorted(set(conv) - set(franqueados))
     dados = {}
     for f in franqueados:
         conv_f = conv.get(f, {})
         dados[f] = {
             "nome": f,
-            "campanha": campanha.get(f, {}),
+            # campanha do ano mais recente (compatibilidade) + todas as campanhas por ano (histórico)
+            "campanha": campanhas[ano_camp][0].get(f, {}),
+            "campanhas": {str(a): c[0][f] for a, c in campanhas.items() if c[0].get(f)},
             "nao_renovadas": resumo_apolices(nao_ren.get(f, [])),
             "canceladas": resumo_apolices(canc.get(f, [])),
-            "conversao": [dict(mes=m, rotulo=MESES[m - 1], **conv_f[m]) for m in sorted(conv_f)],
+            "conversao": [dict(ano=a, mes=m, rotulo=MESES[m - 1], **conv_f[(a, m)]) for a, m in sorted(conv_f)],
             "comissoes": comis.get(f, []),
             "sinistros": sinis.get(f, []),
             "comissoes_a_receber": a_receber.get(f),
@@ -826,11 +1038,14 @@ def main():
     saida = {
         "gerado_em": datetime.now(FUSO).isoformat(timespec="minutes"),
         "meta_minima_campanha": META_MINIMA,
-        "meses_campanha": meses_campanha,
-        "trimestres_campanha": trimestres,
-        "fontes": {"campanha": at_camp, "nao_renovadas": at_nr, "canceladas": at_canc, "comissoes": arq_comis},
+        # campanha do ano mais recente (compatibilidade); por ano em "campanha_anos"
+        "meses_campanha": campanhas[ano_camp][1],
+        "trimestres_campanha": campanhas[ano_camp][2],
+        "campanha_anos": {str(a): {"meses": c[1], "trimestres": c[2], "atualizado": c[3], "formato": c[4]}
+                          for a, c in sorted(campanhas.items())},
+        "fontes": {"campanha": campanhas[ano_camp][3], "nao_renovadas": at_nr, "canceladas": at_canc, "comissoes": arq_comis},
         # médias da rede (agregadas, sem expor nenhum outro franqueado)
-        "rede_conversao": [{"mes": m, "rotulo": MESES[m - 1], **v} for m, v in sorted(rede.items())],
+        "rede_conversao": [{"ano": a, "mes": m, "rotulo": MESES[m - 1], **v} for (a, m), v in sorted(rede.items())],
         "franqueados": dados,
         "posicao_repasses": {"a_receber": pos_receber, "liberados": pos_liberados},
         # média por franqueado (só entre quem tem valor) — número agregado, não expõe nenhuma unidade
@@ -847,7 +1062,8 @@ def main():
         print(f"  {nome}: {sum(1 for d in dados.values() if d[chave] and (d[chave] if chave == 'campanha' else d[chave]['qtd']))} franqueados com dados")
     if sem_unidade:
         print(f"  AVISO: vendedores da cotação sem unidade identificada (fora do BI): {', '.join(sem_unidade)}")
-    print(f"  conversão: meses {[r['rotulo'] for r in saida['rede_conversao']]}")
+    print(f"  conversão: meses {[r['rotulo'] + '/' + str(r['ano']) for r in saida['rede_conversao']]}")
+    print(f"  campanhas: {', '.join(f'{a} ({len(c[1])} meses)' for a, c in sorted(campanhas.items()))}")
 
 
 if __name__ == "__main__":

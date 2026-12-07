@@ -374,13 +374,14 @@ def sss(authorization: str = Header(default="")):
     for nome, f in sorted(dados()["franqueados"].items()):
         mensal = defaultdict(lambda: [0.0, 0])
         for r in f.get("producao") or []:
-            m = mensal[(r["ano"], r["mes"])]
+            grupo = "fin" if " ".join(_tokens(r.get("ramo"))) in ("CONSORCIO", "FINANCIAMENTO") else "seg"
+            m = mensal[(r["ano"], r["mes"], grupo)]
             m[0] += r["valor"]; m[1] += r["qtd"]
         c = _casar(nome, cad)
         unidades.append({"nome": nome, "cadastro": c.get("nome_fantasia", "").strip() if c else None,
                          "inicio": c.get("inicio_operacao") if c else None, "fim": c.get("fim_operacao") if c else None,
                          "status": c.get("status") if c else None,
-                         "producao": [{"ano": a, "mes": m, "valor": round(v[0], 2), "qtd": v[1]} for (a, m), v in sorted(mensal.items())]})
+                         "producao": [{"ano": a, "mes": m, "grupo": g, "valor": round(v[0], 2), "qtd": v[1]} for (a, m, g), v in sorted(mensal.items())]})
     return {"unidades": unidades, "cadastro_obtido": obtido, "cadastro_ok": bool(cad)}
 
 

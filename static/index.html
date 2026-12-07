@@ -1364,6 +1364,8 @@ function anexarResumoTodos() {
    Compara só meses fechados que têm produção nos dois anos (mesma regra da Produção geral). */
 
 let SSS_DADOS = null;
+let SSS_VISAO = "";   // "" = toda a produção · "seg" = só seguros · "fin" = só produtos financeiros (consórcio + financiamento)
+const SSS_VISOES = [["", "Toda a produção"], ["seg", "Só seguros"], ["fin", "Só produtos financeiros"]];
 const dataCad = s => { const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(String(s || "").trim()); return m ? new Date(+m[3], +m[2] - 1, +m[1]) : null; };
 const fmtData = d => d ? d.toLocaleDateString("pt-BR") : "—";
 
@@ -1374,20 +1376,25 @@ async function abaSSS() {
     try { SSS_DADOS = await api("/api/admin/sss"); }
     catch (e) { el.innerHTML = `<div class="vazio">${esc(e.message)}</div>`; return; }
   }
-  const U = SSS_DADOS.unidades;
-  const meses = ano => new Set(U.flatMap(u => u.producao.filter(r => r.ano === ano).map(r => r.mes)));
+  // visão escolhida: filtra as linhas de produção pelo grupo (os meses comparáveis continuam os da rede)
+  const U0 = SSS_DADOS.unidades;
+  const U = U0.map(u => ({...u, producao: u.producao.filter(r => !SSS_VISAO || r.grupo === SSS_VISAO)}));
+  const rotVisao = {"": "toda a produção (seguros + consórcio + financiamento)", seg: "só seguros (sem consórcio e financiamento)", fin: "só produtos financeiros (consórcio + financiamento)"}[SSS_VISAO];
+  const meses = ano => new Set(U0.flatMap(u => u.producao.filter(r => r.ano === ano).map(r => r.mes)));
   const m26 = meses(ANO), m25 = meses(ANO - 1);
   const compTodos = [...m26].filter(m => m25.has(m) && m !== MES_ABERTO).sort((a, b) => a - b);
   const sel = MES.sss || "";
   const comp = compTodos.filter(m => noPeriodo(sel, m, ANO));
   const T = "SSS — Same Store Sales (mesmas unidades)";
-  const filtro = filtroMes([...compTodos].reverse().map(m => [String(m), MESES_LONGOS[m - 1] + "/" + ANO]), "Ano todo", opcoesTrim(compTodos));
+  const filtro = `<div class="filtro"><label for="f-visao">Produtos</label><select id="f-visao">${SSS_VISOES.map(([v, r]) => `<option value="${v}" ${v === SSS_VISAO ? "selected" : ""}>${r}</option>`).join("")}</select></div>`
+    + filtroMes([...compTodos].reverse().map(m => [String(m), MESES_LONGOS[m - 1] + "/" + ANO]), "Ano todo", opcoesTrim(compTodos));
+  const ligarVisao = () => { const f = document.getElementById("f-visao"); if (f) f.onchange = () => { SSS_VISAO = f.value; abaSSS(); }; };
   const topo = `<div class="unidade"><h2>Rede Piaseg</h2><span class="pill" style="background:var(--gold);color:var(--navy)">visão do gestor</span>
     <span class="atual">Cadastro (início/fim da operação): Piaseg Franqueados, lido em ${esc(SSS_DADOS.cadastro_obtido ? new Date(SSS_DADOS.cadastro_obtido.slice(0, 16)).toLocaleString("pt-BR", {dateStyle: "short", timeStyle: "short"}) + (SSS_DADOS.cadastro_obtido.includes("cópia") ? " (cópia salva)" : "") : "—")}</span></div>`;
   if (!SSS_DADOS.cadastro_ok) { el.innerHTML = topo + `<section>${titulo(T)}<div class="card vazio">Não foi possível ler o cadastro do Piaseg Franqueados. Tente de novo em alguns minutos.</div></section>`; return; }
   if (!comp.length) {
     el.innerHTML = topo + `<section>${titulo(T, "", filtro)}<div class="card vazio">${sel && MES_ABERTO && noPeriodo(sel, MES_ABERTO, ANO) ? `${MESES_LONGOS[MES_ABERTO - 1]}/${ANO} está em andamento: o SSS deste período aparece depois do fechamento do mês.` : `Não há meses com produção nos dois anos neste período.`}</div></section><div class="footer">BI Piaseg</div>`;
-    ligarFiltro(); return;
+    ligarFiltro(); ligarVisao(); return;
   }
   const fx = faixaMeses(comp);
   const ref = new Date(ANO, comp[comp.length - 1], 0);              // último dia do último mês comparado
@@ -1409,15 +1416,16 @@ async function abaSSS() {
   const s25 = dentro.reduce((a, x) => a + x.v25, 0), s26 = dentro.reduce((a, x) => a + x.v26, 0);
   const r25 = lin.reduce((a, x) => a + x.v25, 0), r26 = lin.reduce((a, x) => a + x.v26, 0);
   const novas = lin.filter(x => /Entrou|Menos de 1 ano/.test(x.motivo)), vNovas = novas.reduce((a, x) => a + x.v26, 0);
-  const cresce = dentro.filter(x => x.v26 > x.v25).length;
+  const cresce = dentro.filter(x => x.v26 > x.v25).length, caiu = dentro.filter(x => x.v26 < x.v25).length;
+  const semProd = dentro.filter(x => !x.v25 && !x.v26).length;
   const pctTxt = (a, b) => a ? `<span class="${b >= a ? "up" : "down"}">${pct((b - a) / Math.abs(a))}</span>` : "—";
 
   el.innerHTML = topo + `<section>
-    ${titulo(T, `Crescimento só das unidades com pelo menos 1 ano de rede em ${fmtData(ref)} (início da operação até ${fmtData(limite)}), sem as que entraram em ${ANO} e sem as que saíram da rede. Toda a produção (seguros + consórcio + financiamento). Compara ${fx} de ${ANO - 1} x ${ANO} (meses fechados com produção nos dois anos).`, filtro)}
+    ${titulo(T, `Crescimento só das unidades com pelo menos 1 ano de rede em ${fmtData(ref)} (início da operação até ${fmtData(limite)}), sem as que entraram em ${ANO} e sem as que saíram da rede. Visão: <b>${rotVisao}</b>. Compara ${fx} de ${ANO - 1} x ${ANO} (meses fechados com produção nos dois anos).`, filtro)}
     <div class="grid g5">
-      ${kpi(`SSS ${fx}`, pctTxt(s25, s26), `${brl0(s26)} vs ${brl0(s25)} em ${ANO - 1}`, true)}
+      ${kpi(`SSS ${{"": "", seg: "Seguros ", fin: "Produtos Financeiros "}[SSS_VISAO]}${fx}`, pctTxt(s25, s26), `${brl0(s26)} vs ${brl0(s25)} em ${ANO - 1}`, true)}
       ${kpi("Crescimento da rede inteira", pctTxt(r25, r26), `${brl0(r26)} vs ${brl0(r25)} · com todas as unidades`)}
-      ${kpi("Unidades no SSS", `${int(dentro.length)} de ${int(lin.length)}`, `${int(cresce)} cresceram · ${int(dentro.length - cresce)} caíram ou ficaram iguais`)}
+      ${kpi("Unidades no SSS", `${int(dentro.length)} de ${int(lin.length)}`, `${int(cresce)} ${cresce === 1 ? "cresceu" : "cresceram"} · ${int(caiu)} ${caiu === 1 ? "caiu" : "caíram"}${dentro.length - cresce - caiu - semProd ? ` · ${int(dentro.length - cresce - caiu - semProd)} iguais` : ""}${semProd ? ` · ${int(semProd)} sem produção ${SSS_VISAO === "fin" ? "de consórcio/financiamento" : SSS_VISAO === "seg" ? "de seguros" : ""} no período` : ""}`)}
       ${kpi("Produção das unidades novas", brl0(vNovas), `${int(novas.length)} unidades com menos de 1 ano (${fx}/${ANO}), fora do SSS`)}
     </div>
     <div class="grid g2" style="margin-top:14px">
@@ -1428,7 +1436,7 @@ async function abaSSS() {
     </div>
     <div class="card" style="margin-top:14px"><h4>Unidades no SSS <small>— ${fx} · ordenadas pela diferença</small></h4>
       <div class="tbl-wrap" style="max-height:560px"><table><thead><tr><th>Unidade</th><th class="n">Início da operação</th><th class="n">${ANO - 1} (${fx})</th><th class="n">${ANO} (${fx})</th><th class="n">Diferença</th><th class="n">Crescimento</th></tr></thead><tbody>
-      ${dentro.map(x => `<tr><td>${esc(x.nome)}</td><td class="n">${fmtData(x.ini)}</td><td class="n">${brl0(x.v25)}</td><td class="n">${brl0(x.v26)}</td>
+      ${dentro.filter(x => x.v25 || x.v26).map(x => `<tr><td>${esc(x.nome)}</td><td class="n">${fmtData(x.ini)}</td><td class="n">${brl0(x.v25)}</td><td class="n">${brl0(x.v26)}</td>
         <td class="n">${x.v26 - x.v25 >= 0 ? "+" : ""}${brl0(x.v26 - x.v25)}</td><td class="n">${indicador(x.v25, x.v26)}</td></tr>`).join("")}
       <tr class="total"><td>SSS — total</td><td></td><td class="n">${brl0(s25)}</td><td class="n">${brl0(s26)}</td><td class="n">${s26 - s25 >= 0 ? "+" : ""}${brl0(s26 - s25)}</td><td class="n">${indicador(s25, s26)}</td></tr>
       </tbody></table></div></div>
@@ -1437,7 +1445,7 @@ async function abaSSS() {
       ${fora.map(x => `<tr><td>${esc(x.nome)}</td><td class="n">${fmtData(x.ini)}</td><td>${x.motivo}</td><td class="n">${brl0(x.v25)}</td><td class="n">${brl0(x.v26)}</td></tr>`).join("") || `<tr><td colspan="5" class="vazio">Nenhuma.</td></tr>`}
       </tbody></table></div></div>
   </section><div class="footer">BI Piaseg</div>`;
-  ligarFiltro();
+  ligarFiltro(); ligarVisao();
   const mesAno = (ano, m) => dentro.reduce((a, x) => a + U.find(u => u.nome === x.nome).producao.filter(r => r.ano === ano && r.mes === m).reduce((b, r) => b + r.valor, 0), 0);
   barras(document.getElementById("ch-sss"), comp.map(m => MES_CURTO[m - 1]), [
     {nome: String(ANO - 1), cor: "var(--verde-claro)", valores: comp.map(m => mesAno(ANO - 1, m))},

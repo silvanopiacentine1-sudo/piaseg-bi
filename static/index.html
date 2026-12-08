@@ -1433,7 +1433,7 @@ function anexarResumoTodos() {
 
 let SSS_DADOS = null;
 let SSS_VISAO = "";   // "" = toda a produção · "seg" = só seguros · "fin" = só produtos financeiros (consórcio + financiamento)
-const SSS_VISOES = [["", "Toda a produção"], ["seg", "Só seguros"], ["fin", "Só produtos financeiros"]];
+const SSS_VISOES = [["", "Todos os Produtos"], ["seg", "Só seguros"], ["fin", "Só produtos financeiros"]];
 const dataCad = s => { const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(String(s || "").trim()); return m ? new Date(+m[3], +m[2] - 1, +m[1]) : null; };
 const fmtData = d => d ? d.toLocaleDateString("pt-BR") : "—";
 
@@ -1447,7 +1447,7 @@ async function abaSSS() {
   // visão escolhida: filtra as linhas de produção pelo grupo (os meses comparáveis continuam os da rede)
   const U0 = SSS_DADOS.unidades;
   const U = U0.map(u => ({...u, producao: u.producao.filter(r => !SSS_VISAO || r.grupo === SSS_VISAO)}));
-  const rotVisao = {"": "toda a produção (seguros + consórcio + financiamento)", seg: "só seguros (sem consórcio e financiamento)", fin: "só produtos financeiros (consórcio + financiamento)"}[SSS_VISAO];
+  const rotVisao = {"": "todos os produtos (seguros + consórcio + financiamento)", seg: "só seguros (sem consórcio e financiamento)", fin: "só produtos financeiros (consórcio + financiamento)"}[SSS_VISAO];
   const meses = ano => new Set(U0.flatMap(u => u.producao.filter(r => r.ano === ano).map(r => r.mes)));
   const m26 = meses(ANO), m25 = meses(ANO - 1);
   const compTodos = [...m26].filter(m => m25.has(m) && m !== MES_ABERTO).sort((a, b) => a - b);

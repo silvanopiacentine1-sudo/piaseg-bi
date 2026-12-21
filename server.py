@@ -75,13 +75,53 @@ def dados():
 
 # ------------------------------------------------------------------ login
 
+ARQ_USUARIOS = os.path.join(atualizador.DATA_DIR, "usuarios_portal.json")   # última lista boa de logins do Portal
+
+
+def _guardar_usuarios(lista):
+    """Cópia só do necessário para o login (usuário, nome e senha já codificada), legível só pelo servidor."""
+    novo = f"{ARQ_USUARIOS}.{secrets.token_hex(4)}.tmp"
+    try:
+        copia = [{k: u.get(k) for k in ("u", "h", "nome")} for u in lista]
+        with os.fdopen(os.open(novo, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as fh:
+            json.dump(copia, fh, ensure_ascii=False)
+        os.replace(novo, ARQ_USUARIOS)
+    except Exception as e:
+        print("AVISO: não foi possível guardar a cópia dos logins do Portal:", type(e).__name__)
+
+
 def usuarios_portal():
+    """Logins do Portal. Se o site estiver fora do ar, usa a última cópia boa; sem cópia, devolve None."""
     req = urllib.request.Request(PORTAL_DATA_URL, headers={"User-Agent": "piaseg-bi"})
     try:
         with urllib.request.urlopen(req, timeout=15) as r:
-            return json.load(r).get("piaseg_usuarios") or []
+            lista = json.load(r).get("piaseg_usuarios")
+        if not isinstance(lista, list) or not any(isinstance(u, dict) and u.get("u") and u.get("h") for u in lista):
+            raise ValueError("lista de logins vazia")
+        lista = [u for u in lista if isinstance(u, dict)]
+        _guardar_usuarios(lista)
+        return lista
+    except Exception as e:
+        print("AVISO: Portal indisponível para login:", type(e).__name__)
+    try:
+        with open(ARQ_USUARIOS, encoding="utf-8") as fh:
+            return json.load(fh)
     except Exception:
-        raise HTTPException(503, "Não foi possível consultar os usuários do Portal do Franqueado. Tente novamente.")
+        return None
+
+
+# Acesso de emergência do gestor: senha própria do BI, que não depende do Portal (PBKDF2).
+# BI_EMERGENCIA_JSON = {"admin": {"sal": "...", "hash": "..."}}  (só vale para quem é gestor em BI_VINCULOS_JSON)
+
+def senha_emergencia_ok(usuario, senha):
+    try:
+        u = json.loads(os.environ.get("BI_EMERGENCIA_JSON") or "{}").get(usuario)
+        if not u or usuario not in [a.lower() for a in carregar_vinculos()["admins"]]:
+            return None
+        h = hashlib.pbkdf2_hmac("sha256", senha.encode("utf-8"), bytes.fromhex(u["sal"]), 200_000).hex()
+        return {"nome": u.get("nome") or "Admin"} if hmac.compare_digest(h, u["hash"]) else None
+    except Exception:
+        return None
 
 
 # ------------------------------------------------------------------ painéis privados (Clessio)
@@ -213,11 +253,14 @@ def login(d: LoginIn, request: Request):
     if _bloqueado("ip:" + ip) or _bloqueado("u:" + usuario):
         raise HTTPException(429, "Muitas tentativas. Aguarde 15 minutos e tente novamente.")
     h = hashlib.sha256(d.senha.encode("utf-8")).hexdigest()
-    u = next((u for u in usuarios_portal() if str(u.get("u", "")).strip().lower() == usuario and hmac.compare_digest(str(u.get("h", "")), h)), None)
+    lista = usuarios_portal()
+    u = next((u for u in lista or [] if str(u.get("u", "")).strip().lower() == usuario and hmac.compare_digest(str(u.get("h", "")), h)), None)
     if not u:
-        u = senha_privada_ok(usuario, d.senha)   # acesso próprio do painel privado
+        u = senha_privada_ok(usuario, d.senha) or senha_emergencia_ok(usuario, d.senha)   # senhas próprias do BI
     if not u:
         _registrar_erro("ip:" + ip, "u:" + usuario)
+        if lista is None:
+            raise HTTPException(503, "O site da Piaseg está fora do ar e não foi possível conferir o seu acesso. Tente novamente mais tarde.")
         raise HTTPException(401, "Usuário ou senha incorretos. Use o mesmo acesso do Portal do Franqueado.")
     p = perfil(usuario, u.get("nome") or usuario)
     if not p["admin"] and not p["franqueados"]:

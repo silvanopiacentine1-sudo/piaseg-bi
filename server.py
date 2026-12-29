@@ -279,6 +279,21 @@ def me(authorization: str = Header(default="")):
     return p
 
 
+_meses_rede = {"mtime": None, "valor": None}
+
+
+def meses_producao_rede(base):
+    """{ano: [meses]} com produção em QUALQUER unidade da rede (sem nomes nem valores). Serve para a unidade que zerou
+    num mês ainda ver o mês no filtro, com R$ 0 e a comparação com o ano anterior (pedido de 29/12/2026)."""
+    if _meses_rede["mtime"] != _cache["mtime"]:
+        m = {}
+        for f in base.get("franqueados", {}).values():
+            for r in f.get("producao") or []:
+                m.setdefault(str(r["ano"]), set()).add(int(r["mes"]))
+        _meses_rede.update(mtime=_cache["mtime"], valor={a: sorted(v) for a, v in sorted(m.items())})
+    return _meses_rede["valor"]
+
+
 @app.get("/api/painel")
 def painel(franqueado: str, authorization: str = Header(default="")):
     p = sessao(authorization)
@@ -296,13 +311,13 @@ def painel(franqueado: str, authorization: str = Header(default="")):
     if franqueado == TODOS:
         if not p["admin"]:
             raise HTTPException(403, "A visão de todos os franqueados é exclusiva do gestor.")
-        return {**{k: base.get(k) for k in COMUM}, "rede_conversao": base["rede_conversao"], "todos": True, "membros": base["franqueados"]}
+        return {**{k: base.get(k) for k in COMUM}, "rede_conversao": base["rede_conversao"], "todos": True, "meses_producao_rede": meses_producao_rede(base), "membros": base["franqueados"]}
     if not p["admin"] and franqueado not in p["franqueados"]:
         raise HTTPException(403, "Você não tem acesso a esta unidade.")
     f = base["franqueados"].get(franqueado)
     if not f:
         raise HTTPException(404, "Ainda não há dados para esta unidade.")
-    return {**{k: base.get(k) for k in COMUM}, "rede_conversao": base["rede_conversao"], **f}
+    return {**{k: base.get(k) for k in COMUM}, "rede_conversao": base["rede_conversao"], "meses_producao_rede": meses_producao_rede(base), **f}
 
 
 # ------------------------------------------------------------------ gestor: status e atualização manual

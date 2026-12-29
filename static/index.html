@@ -278,6 +278,7 @@ function anosDisponiveis(R) {
   const us = R.membros ? Object.values(R.membros) : [R], anos = new Set();
   us.forEach(F => {
     (F.producao || []).forEach(r => anos.add(r.ano));
+    Object.keys(F.meses_producao_rede || {}).forEach(a => anos.add(+a));
     (F.comissoes || []).forEach(r => r.mes && anos.add(r.ano));
     (F.sinistros || []).forEach(r => anos.add(r.ano));
     (F.conversao || []).forEach(m => anos.add(m.ano ?? ANO_INICIAL));
@@ -1129,9 +1130,13 @@ function pizza(itens, rotulo, fmt = brl0, maxFatias = 6) {
    2026 = todos os meses escolhidos; 2025 e crescimento = só os meses que existem nos dois anos
    (desde 29/12/2026, como na Campanha: o mês em andamento também entra na comparação, parcial x mês inteiro
    do ano anterior, para o franqueado acompanhar a produção dia a dia; antes, de 02/12 a 29/12, ficava fora) */
+/* meses com produção na REDE no ano (vem do servidor, sem nomes nem valores): a unidade que zerou num mês
+   continua vendo o mês, com R$ 0 e a comparação com o ano anterior (pedido de 29/12/2026) */
+const mesesRede = a => (D.meses_producao_rede || {})[a] || [];
 function recorteProducao(rows, sel) {
   const doPer = rows.filter(r => noPeriodo(sel, r.mes, r.ano === ANO - 1 ? undefined : ANO) && (r.ano === ANO || r.ano === ANO - 1));
-  const m26 = new Set(doPer.filter(r => r.ano === ANO).map(r => r.mes)), m25 = new Set(doPer.filter(r => r.ano === ANO - 1).map(r => r.mes));
+  const m26 = new Set([...doPer.filter(r => r.ano === ANO).map(r => r.mes), ...mesesRede(ANO).filter(m => noPeriodo(sel, m, ANO))]);
+  const m25 = new Set([...doPer.filter(r => r.ano === ANO - 1).map(r => r.mes), ...mesesRede(ANO - 1).filter(m => noPeriodo(sel, m))]);
   const aberto = m26.has(MES_ABERTO) ? MES_ABERTO : null;
   const comp = [...m26].filter(m => m25.has(m)).sort((a, b) => a - b);
   return {r26: doPer.filter(r => r.ano === ANO), comp, aberto, c26: doPer.filter(r => r.ano === ANO && comp.includes(r.mes)), c25: doPer.filter(r => r.ano === ANO - 1 && comp.includes(r.mes))};
@@ -1146,9 +1151,9 @@ const faixaMeses = ms => ms.length ? (ms.length === 1 ? MES_CURTO[ms[0] - 1] : `
 function abaProducao() {
   const T = "Produção geral — todos os ramos e produtos";
   const todas = D.producao || [];
-  if (!todas.length) return vazio(T, "Sem produção registrada para esta unidade.");
-  if (!todas.some(r => r.ano === ANO)) return vazio(T, `Ainda não há produção de ${ANO} para esta unidade.`);
-  const meses26 = [...new Set(todas.filter(r => r.ano === ANO).map(r => r.mes))].sort((a, b) => b - a);
+  const meses26 = [...new Set([...todas.filter(r => r.ano === ANO).map(r => r.mes), ...mesesRede(ANO)])].sort((a, b) => b - a);
+  if (!todas.length && !meses26.length) return vazio(T, "Sem produção registrada para esta unidade.");
+  if (!meses26.length) return vazio(T, `Ainda não há produção de ${ANO} para esta unidade.`);
   const sel = MES.producao || "";
   const {r26, comp, aberto, c26, c25} = recorteProducao(todas, sel);
   const v26 = somaV(r26), q26 = somaQ(r26);
@@ -1222,7 +1227,7 @@ function abaProducao() {
     [...tb.querySelectorAll("tr.total, tr.subtot")].reverse().forEach(tr => { tr.querySelectorAll("td").forEach(td => td.style.bottom = base + "px"); base += tr.offsetHeight; });
   });
 
-  const ms = [...new Set(todas.map(r => r.mes))].sort((a, b) => a - b);
+  const ms = [...new Set([...todas.filter(r => r.ano === ANO || r.ano === ANO - 1).map(r => r.mes), ...mesesRede(ANO), ...mesesRede(ANO - 1)])].sort((a, b) => a - b);
   const porMes = (ano, m) => somaV(todas.filter(r => r.ano === ano && r.mes === m));
   barras(document.getElementById("ch-prod"), ms.map(m => MES_CURTO[m - 1]), [
     {nome: String(ANO - 1), cor: "var(--verde-claro)", valores: ms.map(m => porMes(ANO - 1, m))},

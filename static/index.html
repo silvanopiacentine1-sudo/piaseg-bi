@@ -269,7 +269,7 @@ let BRUTO = null;   // resposta do servidor (todos os anos); D = visão do ano e
 async function carregar(f) {
   const el = document.getElementById("conteudo");
   el.innerHTML = `<div class="vazio">Carregando…</div>`;
-  try { BRUTO = await api("/api/painel?franqueado=" + encodeURIComponent(f)); montarAno(); render(); }
+  try { BRUTO = await api("/api/painel?franqueado=" + encodeURIComponent(f)); montarAno(); render(true); }
   catch (err) { el.innerHTML = `<div class="vazio">${esc(err.message)}</div>`; }
 }
 
@@ -451,8 +451,10 @@ const ABAS = ["resumo", "campanha", "producao", "conversao", "naorenovadas", "ca
 let ABA = [...ABAS, "sss"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "resumo";  // "sss" só para o gestor  // "acessos" só pelo botão do gestor
 let MES = {};  // filtro de mês escolhido em cada aba ("" = período todo)
 
-function render() {
-  MES = {};
+/* manterPeriodo: ao trocar de franqueado o período escolhido em cada aba continua (pedido de 29/12/2026);
+   ao trocar de ANO volta para o período todo, porque os meses são de outro ano */
+function render(manterPeriodo) {
+  if (!manterPeriodo) MES = {};
   ligarAbas();
   renderAba();
 }
@@ -509,6 +511,10 @@ const idxDestaque = (sel, mesesNum, anos) => !sel ? null : mesesNum.map((n, i) =
 /* filtro de período: trimestres + meses. opcoes = [[valor, rótulo]], todos = rótulo do período inteiro */
 function filtroMes(opcoes, todos, trims = []) {
   const v = MES[ABA] ?? "";
+  if (v && !opcoes.some(([k]) => k === v) && !trims.some(([k]) => k === v)) {
+    // período guardado de outro franqueado que não existe para este: volta para o período todo (sem mostrar um e calcular outro)
+    MES[ABA] = ""; queueMicrotask(renderAba);
+  }
   const op = ([k, r]) => `<option value="${k}" ${k === v ? "selected" : ""}>${r}</option>`;
   return `<div class="filtro"><label for="f-mes">Período</label><select id="f-mes">
     <option value="">${todos}</option>

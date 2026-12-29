@@ -70,6 +70,7 @@ section{margin-bottom:28px;scroll-margin-top:16px}
 .hero .rot{color:rgba(255,255,255,.75)}
 .hero .val{color:var(--gold);font-size:31px;white-space:nowrap}
 .hero .det{color:rgba(255,255,255,.8)}
+.hero.hero-fin{background:#1f5f88}   /* card Produção Produtos Financeiros: azul mais claro (29/12/2026) */
 .card h4{margin:0 0 10px;font-size:15px;color:var(--ink);font-weight:600}
 .card h4 small{color:var(--muted);font-weight:400}
 
@@ -520,7 +521,7 @@ function ligarFiltro() {
 function titulo(t, nota, filtro) {
   return `<div class="sec-tit"><span class="barra"></span><h3>${t}</h3>${filtro || ""}${nota ? `<span class="nota">${nota}</span>` : ""}</div>`;
 }
-const kpi = (rot, val, det, hero) => `<div class="card kpi ${hero ? "hero" : ""}"><div class="rot">${rot}</div><div class="val">${val}</div><div class="det">${det || ""}</div></div>`;
+const kpi = (rot, val, det, hero) => `<div class="card kpi ${hero ? "hero" + (typeof hero === "string" ? " " + hero : "") : ""}"><div class="rot">${rot}</div><div class="val">${val}</div><div class="det">${det || ""}</div></div>`;
 const vazio = (t, msg) => document.getElementById("aba").innerHTML = `<section>${titulo(t)}<div class="card vazio">${msg}</div></section>`;
 
 /* % de crescimento em texto colorido, mesma regra do indicador: sem base no ano anterior -> valor real */
@@ -1195,7 +1196,7 @@ function abaProducao() {
              filtroMes(meses26.map(m => [String(m), MESES_LONGOS[m - 1] + "/" + ANO]), "Ano todo", opcoesTrim(meses26)))}
     <div class="grid g3">
       ${cardGrupo(`Produção Seguros ${per}`, seg(r26), seg(c25), seg(c26), true)}
-      ${cardGrupo(`Produção Produtos Financeiros ${per}`, fin(r26), fin(c25), fin(c26), true)}
+      ${cardGrupo(`Produção Produtos Financeiros ${per}`, fin(r26), fin(c25), fin(c26), "hero-fin")}
       ${kpi("Crescimento seguros", comp.length ? `<span class="${cv26 >= cv25 ? "up" : "down"}">${cv25 ? pct((cv26 - cv25) / Math.abs(cv25)) : "—"}</span>` : "—",
             comp.length ? `${brl0(cv26)} vs ${brl0(cv25)} em ${ANO - 1} (${faixaMeses(comp)})` : semComp(aberto))}
       ${kpi("Prêmio médio por negócio", q26 ? brl0(v26 / q26) : "—", `${ANO}`)}
